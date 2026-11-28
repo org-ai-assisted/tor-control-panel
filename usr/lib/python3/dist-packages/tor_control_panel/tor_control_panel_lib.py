@@ -807,11 +807,21 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
     bridge_line_list: object = raw_payload["bridge_line_list"]
     if not isinstance(bridge_line_list, list):
         return "Field 'bridge_line_list' must be a list!"
+    bridge_type_set: set[str] = set()
     for bridge_line in bridge_line_list:
         if not isinstance(bridge_line, str):
             return "Field 'bridge_line_list' must contain only strings!"
         if tcpl_field_has_control_char(bridge_line):
             return "Bridge line contains a control character!"
+        bridge_bit_list: list[str] = bridge_line.split(" ")
+        ## A bridge line is re-emitted VERBATIM, so it must be a real `Bridge`
+        ## directive -- otherwise a client could smuggle any directive whose
+        ## second token is a known transport, above all a second
+        ## `ClientTransportPlugin ... exec <attacker path>`, past the pinned
+        ## line the generator writes.
+        if bridge_bit_list[0] != "Bridge" or len(bridge_bit_list) < 3:
+            return "Bridge line is not a well-formed Bridge directive!"
+        bridge_type_set.add(bridge_bit_list[1])
 
     proxy_type: object = raw_payload["proxy_type"]
     if proxy_type is not None and (
@@ -840,12 +850,14 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
             return f"Field '{str_field_name}' must be a string or null!"
         if tcpl_field_has_control_char(str_field_value):
             return f"Field '{str_field_name}' contains a control character!"
-
-    bridge_type_set: set[str] = set()
-    for bridge_line in bridge_line_list:
-        bridge_bit_list: list[str] = bridge_line.split(" ")
-        if len(bridge_bit_list) > 1:
-            bridge_type_set.add(bridge_bit_list[1])
+        ## Each of these is written as a single torrc-directive value
+        ## (`Socks5ProxyUsername <v>`, `HTTPSProxy <host>:<port>`, ...). A
+        ## space splits that into extra tokens: Tor accepts it, but the
+        ## panel's reader then rejects the line and loses the value on reload,
+        ## so refuse it at the write boundary rather than install an unreadable
+        ## file.
+        if " " in str_field_value:
+            return f"Field '{str_field_name}' must not contain a space!"
 
     return TcplTorConfInfo(
         network_enabled=network_enabled,

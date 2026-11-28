@@ -57,8 +57,11 @@ def main() -> NoReturn:
             sys.exit(1)
         torrc_text: str = tcpl_serialize_torrc(sane_info)
     except Exception as generate_exc:
+        ## Log only the exception TYPE: an exception value here could embed a
+        ## field value (e.g. the proxy password). The descriptive, value-free
+        ## reasons come from the string-return branches above.
         print(
-            f"Could not generate torrc: {generate_exc}",
+            f"Could not generate torrc: {type(generate_exc).__name__}",
             file=sys.stderr,
         )
         sys.exit(1)
