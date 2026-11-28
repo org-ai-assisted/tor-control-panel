@@ -675,7 +675,9 @@ tcpl_payload_field_list: list[str] = [
 ]
 
 
-def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
+def tcpl_field_has_torrc_unsafe_char(
+    value: str, *, stripped_before_write: bool = False
+) -> bool:
     """
     Reports whether a string carries a character Tor would treat specially when
     the panel re-emits it into a torrc line, so the written file would mean
@@ -700,13 +702,16 @@ def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
         for char in value
     ):
         return True
-    ## Callers strip/normalize a field before writing it, so a position hazard
-    ## masked by surrounding whitespace (a trailing '\' hidden behind a space, a
-    ## leading '"' behind one) must be judged on the STRIPPED form -- else the
-    ## strip re-exposes it in the written line. The control-char/'#' check stays
-    ## on the raw value: an interior one is unsafe regardless of position.
-    stripped: str = value.strip()
-    return stripped.endswith("\\") or stripped.startswith('"')
+    ## Judge the position hazards on the EXACT bytes that get written. A bridge
+    ## line is stripped before serialization (make-sane), so a hazard masked by
+    ## surrounding whitespace -- including a Unicode space that str.strip()
+    ## removes but Tor does NOT treat as whitespace -- re-appears, and must be
+    ## judged on the stripped form (stripped_before_write=True). A proxy field is
+    ## written VERBATIM, so it is judged raw: stripping it would wrongly reject a
+    ## value whose '"'/'\' is interior behind a Unicode space Tor keeps. The
+    ## control-char/'#' check stays on the raw value either way.
+    written: str = value.strip() if stripped_before_write else value
+    return written.endswith("\\") or written.startswith('"')
 
 
 def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
@@ -834,7 +839,11 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
     for bridge_line in bridge_line_list:
         if not isinstance(bridge_line, str):
             return "Field 'bridge_line_list' must contain only strings!"
-        if tcpl_field_has_torrc_unsafe_char(bridge_line):
+        ## Bridge lines are stripped before serialization, so judge the stripped
+        ## form (a '\'/'"' masked by surrounding whitespace re-appears on write).
+        if tcpl_field_has_torrc_unsafe_char(
+            bridge_line, stripped_before_write=True
+        ):
             return "Bridge line contains a torrc-unsafe character!"
         ## Validate the STRIPPED form -- what make-sane writes -- and reject
         ## empty tokens: a leading/trailing/double space yields an empty token
