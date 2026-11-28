@@ -675,15 +675,27 @@ tcpl_payload_field_list: list[str] = [
 ]
 
 
-def tcpl_field_has_control_char(value: str) -> bool:
+def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
     """
-    Reports whether a string carries a control character (newline, carriage
-    return, NUL, tab, ...). Every torrc value the panel emits sits on a single
-    directive line, so a control character in a client-supplied field could
-    only be an attempt to inject a second directive.
+    Reports whether a string carries a character Tor would treat specially when
+    the panel re-emits it into a torrc line, so the written file would mean
+    something other than the client's typed value:
+      - a control character (newline/CR/NUL/tab/...) could inject a second
+        directive;
+      - '#' starts a comment, silently TRUNCATING the rest of the line (a
+        host, a credential, or a bridge's trailing options just vanish);
+      - '\\' at end-of-line is a line continuation that SPLICES the next line
+        in, producing a file Tor refuses to load;
+      - '"' opens a quoted value with C escapes, so a value carrying one is
+        re-lexed (an unterminated quote makes the file unloadable).
+    Reject them all at the write boundary rather than install a torrc Tor
+    reads differently than intended.
     """
 
-    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+    return any(
+        ord(char) < 0x20 or ord(char) == 0x7F or char in '#\\"'
+        for char in value
+    )
 
 
 def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
@@ -811,8 +823,8 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
     for bridge_line in bridge_line_list:
         if not isinstance(bridge_line, str):
             return "Field 'bridge_line_list' must contain only strings!"
-        if tcpl_field_has_control_char(bridge_line):
-            return "Bridge line contains a control character!"
+        if tcpl_field_has_torrc_unsafe_char(bridge_line):
+            return "Bridge line contains a torrc-unsafe character!"
         bridge_bit_list: list[str] = bridge_line.split(" ")
         ## A bridge line is re-emitted VERBATIM, so it must be a real `Bridge`
         ## directive -- otherwise a client could smuggle any directive whose
@@ -848,8 +860,8 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
             continue
         if not isinstance(str_field_value, str):
             return f"Field '{str_field_name}' must be a string or null!"
-        if tcpl_field_has_control_char(str_field_value):
-            return f"Field '{str_field_name}' contains a control character!"
+        if tcpl_field_has_torrc_unsafe_char(str_field_value):
+            return f"Field '{str_field_name}' contains a torrc-unsafe character!"
         ## Each of these is written as a single torrc-directive value
         ## (`Socks5ProxyUsername <v>`, `HTTPSProxy <host>:<port>`, ...). A
         ## space splits that into extra tokens: Tor accepts it, but the
