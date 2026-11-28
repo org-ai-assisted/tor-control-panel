@@ -21,11 +21,14 @@ tcp_comm_fifo="${tcp_comm_dir}/tcp-write-torrc.fifo"
 local_torrc_d='/usr/local/etc/torrc.d'
 torrc_file_path="${local_torrc_d}/40_tor_control_panel.conf"
 torrc_temp_file_path="${torrc_file_path}.tcp-tmp"
+payload_temp_file_path="${torrc_file_path}.tcp-payload"
+generator_bin='/usr/libexec/tor-control-panel/tcp-generate-torrc'
 fifo_client_uid="${PRIVLEAP_CALLER_UID:-}"
 
 exithandler() {
   safe-rm --force -- "${tcp_comm_fifo}"
   safe-rm --force -- "${torrc_temp_file_path}"
+  safe-rm --force -- "${payload_temp_file_path}"
 }
 trap exithandler EXIT
 
@@ -39,18 +42,29 @@ mkfifo --mode=0600 -- "${tcp_comm_fifo}" || exit 1
 chown -- "${fifo_client_uid}:root" "${tcp_comm_fifo}" || exit 1
 
 mkdir --parents --verbose -- "${local_torrc_d}"
-cat -- "${tcp_comm_fifo}" > "${torrc_temp_file_path}" &
+
+## Capture the client's structured JSON payload (untrusted) from the FIFO.
+cat -- "${tcp_comm_fifo}" > "${payload_temp_file_path}" &
 wait "$!"
 
-if ! [ -s "${torrc_temp_file_path}" ]; then
+if ! [ -s "${payload_temp_file_path}" ]; then
   printf '%s\n' "$0: ERROR: No Tor configuration provided by client!" >&2
   exit 1
 fi
-if ! unicode-show -- "${torrc_temp_file_path}" >/dev/null 2>&1 ; then
-  printf '%s\n' "$0: ERROR: Tor configuration contains potentially malicious Unicode!" >&2
+
+## The privileged generator validates the payload and BUILDS the torrc itself;
+## the client never sends torrc text, so no client-chosen directive (above all
+## no ClientTransportPlugin exec path) can be installed. Any validation failure
+## aborts here, before anything is written to the live torrc.
+if ! "${generator_bin}" < "${payload_temp_file_path}" > "${torrc_temp_file_path}" ; then
+  printf '%s\n' "$0: ERROR: Tor configuration rejected by generator!" >&2
+  exit 1
 fi
-if ! validate_output="$(/usr/libexec/tor-control-panel/tcp-validate-torrc "${torrc_temp_file_path}" 2>&1)" ; then
-  printf '%s\n' "$0: ERROR: ${validate_output}"
+
+## Belt and suspenders: the generated torrc must not carry malicious Unicode.
+if ! unicode-show -- "${torrc_temp_file_path}" >/dev/null 2>&1 ; then
+  printf '%s\n' "$0: ERROR: Generated Tor configuration contains potentially malicious Unicode!" >&2
+  exit 1
 fi
 
 mv -- "${torrc_temp_file_path}" "${torrc_file_path}"

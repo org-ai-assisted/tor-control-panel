@@ -12,6 +12,7 @@ some reason.
 """
 
 import copy
+import json
 import os
 import re
 import subprocess
@@ -539,7 +540,27 @@ def tcpl_parse_torrc(
             case "ClientTransportPlugin":
                 if not len(torrc_bit_list) > 1:
                     return "Insufficient arguments for ClientTransportPlugin!"
-                tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
+                transport_name: str = torrc_bit_list[1]
+                ## Only transports the panel itself emits are valid. Reject
+                ## any unknown transport, and pin the command (the exec path)
+                ## to the exact string the panel writes, so an attacker-chosen
+                ## `exec /tmp/evil` cannot ride in on a ClientTransportPlugin
+                ## line (config injection -> Tor launches an arbitrary binary).
+                if transport_name not in tcpl_bridge_transport_dict:
+                    return (
+                        "Unrecognized ClientTransportPlugin transport "
+                        + f"'{transport_name}'!"
+                    )
+                transport_command: str = " ".join(torrc_bit_list[2:])
+                if (
+                    transport_command
+                    != tcpl_bridge_transport_dict[transport_name]
+                ):
+                    return (
+                        "Unexpected ClientTransportPlugin command for "
+                        + f"transport '{transport_name}'!"
+                    )
+                tor_conf_info.bridge_type_set.add(transport_name)
             case "Bridge":
                 if not len(torrc_bit_list) > 1:
                     return "Insufficient arguments for Bridge line!"
@@ -639,10 +660,39 @@ def tcpl_parse_torrc(
     return tor_conf_info
 
 
-def tcpl_write_torrc(tor_conf_info: TcplTorConfInfo) -> None:
+## Fields the client sends to the privileged generator. bridges_enabled and
+## bridge_type_set are intentionally NOT transmitted: the generator derives
+## them from the bridge line list, so the client cannot assert an inconsistent
+## pair.
+tcpl_payload_field_list: list[str] = [
+    "network_enabled",
+    "bridge_line_list",
+    "proxy_type",
+    "proxy_host",
+    "proxy_port",
+    "proxy_username",
+    "proxy_password",
+]
+
+
+def tcpl_field_has_control_char(value: str) -> bool:
     """
-    Writes the Tor Control Panel torrc file. Note that this function assumes
-    the data in tor_conf_info has been validated already.
+    Reports whether a string carries a control character (newline, carriage
+    return, NUL, tab, ...). Every torrc value the panel emits sits on a single
+    directive line, so a control character in a client-supplied field could
+    only be an attempt to inject a second directive.
+    """
+
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
+def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
+    """
+    Builds the Tor Control Panel torrc text from already-validated conf info.
+    Runs privileged (the generator), NOT in the unprivileged client: the
+    ClientTransportPlugin command is taken from tcpl_bridge_transport_dict
+    keyed by the bridge type, so an attacker-chosen exec path can never appear
+    in the output.
     """
 
     ## REMINDER: This routine intentionally ignores
@@ -714,6 +764,112 @@ Socks5ProxyUsername {tor_conf_info.proxy_username}
 Socks5ProxyPassword {tor_conf_info.proxy_password}
 """
 
+    return torrc_contents
+
+
+def tcpl_marshal_tor_conf_info(tor_conf_info: TcplTorConfInfo) -> str:
+    """
+    Serializes conf info to the JSON payload the client sends to the privileged
+    generator. Only structured, typed fields cross the privilege boundary --
+    never torrc text -- so the privileged side, not the client, decides what
+    torrc directives get written.
+    """
+
+    payload: dict[str, object] = {
+        field_name: getattr(tor_conf_info, field_name)
+        for field_name in tcpl_payload_field_list
+    }
+    return json.dumps(payload)
+
+
+def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
+    """
+    Rebuilds conf info from an UNTRUSTED client JSON payload, strictly checking
+    every field's type and rejecting any string that carries a control
+    character (a directive-injection attempt). bridges_enabled and
+    bridge_type_set are DERIVED from the bridge line list, never taken from the
+    client. Returns an error string on any problem.
+    """
+
+    try:
+        raw_payload: object = json.loads(payload)
+    except (ValueError, TypeError) as parse_exc:
+        return f"Malformed configuration payload: {parse_exc}"
+    if not isinstance(raw_payload, dict):
+        return "Configuration payload is not an object!"
+    if set(raw_payload.keys()) != set(tcpl_payload_field_list):
+        return "Configuration payload has unexpected fields!"
+
+    network_enabled: object = raw_payload["network_enabled"]
+    if network_enabled is not None and not isinstance(network_enabled, bool):
+        return "Field 'network_enabled' must be a boolean or null!"
+
+    bridge_line_list: object = raw_payload["bridge_line_list"]
+    if not isinstance(bridge_line_list, list):
+        return "Field 'bridge_line_list' must be a list!"
+    for bridge_line in bridge_line_list:
+        if not isinstance(bridge_line, str):
+            return "Field 'bridge_line_list' must contain only strings!"
+        if tcpl_field_has_control_char(bridge_line):
+            return "Bridge line contains a control character!"
+
+    proxy_type: object = raw_payload["proxy_type"]
+    if proxy_type is not None and (
+        not isinstance(proxy_type, str)
+        or proxy_type not in tcpl_proxy_type_list[1:]
+    ):
+        return "Field 'proxy_type' is not a recognized proxy type!"
+
+    proxy_port: object = raw_payload["proxy_port"]
+    if proxy_port is not None and (
+        not isinstance(proxy_port, int)
+        or isinstance(proxy_port, bool)
+        or not 1 <= proxy_port <= 65535
+    ):
+        return "Field 'proxy_port' must be a port number or null!"
+
+    for str_field_name in (
+        "proxy_host",
+        "proxy_username",
+        "proxy_password",
+    ):
+        str_field_value: object = raw_payload[str_field_name]
+        if str_field_value is None:
+            continue
+        if not isinstance(str_field_value, str):
+            return f"Field '{str_field_name}' must be a string or null!"
+        if tcpl_field_has_control_char(str_field_value):
+            return f"Field '{str_field_name}' contains a control character!"
+
+    bridge_type_set: set[str] = set()
+    for bridge_line in bridge_line_list:
+        bridge_bit_list: list[str] = bridge_line.split(" ")
+        if len(bridge_bit_list) > 1:
+            bridge_type_set.add(bridge_bit_list[1])
+
+    return TcplTorConfInfo(
+        network_enabled=network_enabled,
+        bridges_enabled=len(bridge_line_list) > 0,
+        bridge_type_set=bridge_type_set,
+        bridge_line_list=list(bridge_line_list),
+        proxy_type=proxy_type,
+        proxy_host=raw_payload["proxy_host"],
+        proxy_port=proxy_port,
+        proxy_username=raw_payload["proxy_username"],
+        proxy_password=raw_payload["proxy_password"],
+    )
+
+
+def tcpl_write_torrc(tor_conf_info: TcplTorConfInfo) -> None:
+    """
+    Pushes the Tor configuration to the privileged generator over the
+    root-owned comm FIFO as a structured JSON payload. The privileged side
+    validates it and generates the torrc; this unprivileged client never sends
+    torrc text.
+    """
+
+    payload: str = tcpl_marshal_tor_conf_info(tor_conf_info)
+
     write_exec_obj: subprocess.Popen[str] = tcpl_run_privileged_task_async(
         "tcp-write-torrc"
     )
@@ -738,7 +894,7 @@ Socks5ProxyPassword {tor_conf_info.proxy_password}
             raise PermissionError(
                 f"Cannot write to comm FIFO at '{str(tcpl_torrc_comm_fifo)}'!"
             )
-        tcpl_torrc_comm_fifo.write_text(torrc_contents, encoding="utf-8")
+        tcpl_torrc_comm_fifo.write_text(payload, encoding="utf-8")
 
         stdout_data: str
         stderr_data: str
