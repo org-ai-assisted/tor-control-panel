@@ -8,7 +8,12 @@
 source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/check_runtime.bsh" || true
 if ! declare -F was_executed >/dev/null; then
   printf '%s\n' "$0: ERROR: cannot source check_runtime.bsh!" >&2
-  exit 1
+  ## Source-safe bail: sourced (unit tests source this), `return` unwinds the
+  ## caller without killing it; executed, `return` errors and falls to `exit`.
+  ## shellcheck cannot model that a top-level `return` fails when executed, so
+  ## it reads `exit 1` as unreachable (SC2317); it is reached on execution.
+  # shellcheck disable=SC2317
+  return 1 2>/dev/null || exit 1
 fi
 
 tcp_comm_dir='/run/tor-control-panel'
@@ -99,7 +104,10 @@ main() {
 ## Only auto-run when executed, not when sourced (unit tests source it).
 if was_executed "${BASH_SOURCE[0]}"; then
   ## Self-lock: serialize concurrent writers (lockfile.sh re-execs under flock).
+  ## errexit lives inside main(), so this source is unguarded -- a missing
+  ## lockfile.sh would otherwise fall through to main() and write the shared
+  ## FIFO + temp files UNLOCKED. Abort instead (executed-only, so exit is safe).
   # shellcheck source=../../../../helper-scripts/usr/libexec/helper-scripts/lockfile.sh
-  source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/lockfile.sh"
+  source "${HELPER_SCRIPTS_PATH:-}/usr/libexec/helper-scripts/lockfile.sh" || exit 1
   main "$@"
 fi

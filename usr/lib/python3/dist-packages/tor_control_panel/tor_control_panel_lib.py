@@ -836,13 +836,21 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
             return "Field 'bridge_line_list' must contain only strings!"
         if tcpl_field_has_torrc_unsafe_char(bridge_line):
             return "Bridge line contains a torrc-unsafe character!"
-        bridge_bit_list: list[str] = bridge_line.split(" ")
+        ## Validate the STRIPPED form -- what make-sane writes -- and reject
+        ## empty tokens: a leading/trailing/double space yields an empty token
+        ## that passes the count check yet serializes to a malformed bridge
+        ## (e.g. `Bridge obfs4 ` strips to `Bridge obfs4`, an addressless line).
+        bridge_bit_list: list[str] = bridge_line.strip().split(" ")
         ## A bridge line is re-emitted VERBATIM, so it must be a real `Bridge`
         ## directive -- otherwise a client could smuggle any directive whose
         ## second token is a known transport, above all a second
         ## `ClientTransportPlugin ... exec <attacker path>`, past the pinned
         ## line the generator writes.
-        if bridge_bit_list[0] != "Bridge" or len(bridge_bit_list) < 3:
+        if (
+            bridge_bit_list[0] != "Bridge"
+            or len(bridge_bit_list) < 3
+            or "" in bridge_bit_list
+        ):
             return "Bridge line is not a well-formed Bridge directive!"
         bridge_type_set.add(bridge_bit_list[1])
 
