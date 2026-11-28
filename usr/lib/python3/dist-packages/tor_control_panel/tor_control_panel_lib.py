@@ -389,9 +389,19 @@ def tcpl_make_tor_conf_info_sane(
         out_tor_conf_info.bridge_type_set.clear()
         out_tor_conf_info.bridge_line_list.clear()
 
-    ## Trim leading and trailing whitespace from the bridge line list.
+    ## Canonicalize each bridge line's whitespace the way Tor's own tokenizer
+    ## does: strip the ends and collapse interior runs of ASCII spaces to a
+    ## single space (dropping the empty tokens they create). This is the one
+    ## place the stored line is rewritten, so every later parse site -- the
+    ## bridge-type check below, tcpl_serialize_torrc, tcpl_adjust_etc_resolv_conf,
+    ## and the torrc reloader -- then reads token[1] as the transport Tor will
+    ## actually use, and an interior double space the GUI produced survives as a
+    ## valid, canonical directive instead of a desynchronized split. NOT
+    ## str.split() (no arg): that also splits on U+00A0, which Tor keeps literal.
     for idx, bridge_line in enumerate(out_tor_conf_info.bridge_line_list):
-        out_tor_conf_info.bridge_line_list[idx] = bridge_line.strip()
+        out_tor_conf_info.bridge_line_list[idx] = " ".join(
+            token for token in bridge_line.strip().split(" ") if token
+        )
 
     ## Don't allow unrecognized proxy or bridge types.
     for bridge_type in out_tor_conf_info.bridge_type_set:
