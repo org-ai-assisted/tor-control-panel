@@ -675,9 +675,7 @@ tcpl_payload_field_list: list[str] = [
 ]
 
 
-def tcpl_field_has_torrc_unsafe_char(
-    value: str, *, stripped_before_write: bool = False
-) -> bool:
+def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
     """
     Reports whether a string carries a character Tor would treat specially when
     the panel re-emits it into a torrc line, so the written file would mean
@@ -702,16 +700,19 @@ def tcpl_field_has_torrc_unsafe_char(
         for char in value
     ):
         return True
-    ## Judge the position hazards on the EXACT bytes that get written. A bridge
-    ## line is stripped before serialization (make-sane), so a hazard masked by
-    ## surrounding whitespace -- including a Unicode space that str.strip()
-    ## removes but Tor does NOT treat as whitespace -- re-appears, and must be
-    ## judged on the stripped form (stripped_before_write=True). A proxy field is
-    ## written VERBATIM, so it is judged raw: stripping it would wrongly reject a
-    ## value whose '"'/'\' is interior behind a Unicode space Tor keeps. The
-    ## control-char/'#' check stays on the raw value either way.
-    written: str = value.strip() if stripped_before_write else value
-    return written.endswith("\\") or written.startswith('"')
+    ## Judge the position hazards (trailing '\', leading '"') on the STRIPPED
+    ## form, because the stripped form is what round-trips: make-sane strips a
+    ## bridge line before writing it, and the reloader strips every torrc line it
+    ## reads back (tcpl_parse_torrc). So a hazard masked by surrounding
+    ## whitespace -- including a Unicode space str.strip() removes but Tor does
+    ## not (U+00A0) -- re-appears on the written or reloaded line and must be
+    ## caught. A non-ASCII-padded value is independently refused downstream by
+    ## the writer's unicode-show, so judging the raw form would only accept here
+    ## what the pipeline rejects later (or reloads as a bare trailing '\'). The
+    ## control-char/'#' check stays on the raw value: an interior one is unsafe
+    ## regardless of position.
+    stripped: str = value.strip()
+    return stripped.endswith("\\") or stripped.startswith('"')
 
 
 def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
@@ -839,11 +840,7 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
     for bridge_line in bridge_line_list:
         if not isinstance(bridge_line, str):
             return "Field 'bridge_line_list' must contain only strings!"
-        ## Bridge lines are stripped before serialization, so judge the stripped
-        ## form (a '\'/'"' masked by surrounding whitespace re-appears on write).
-        if tcpl_field_has_torrc_unsafe_char(
-            bridge_line, stripped_before_write=True
-        ):
+        if tcpl_field_has_torrc_unsafe_char(bridge_line):
             return "Bridge line contains a torrc-unsafe character!"
         ## Tokenize the STRIPPED form (what make-sane writes) the way Tor does:
         ## collapse runs of ASCII spaces and DROP the empty tokens they produce
