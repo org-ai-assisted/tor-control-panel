@@ -845,21 +845,24 @@ def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
             bridge_line, stripped_before_write=True
         ):
             return "Bridge line contains a torrc-unsafe character!"
-        ## Validate the STRIPPED form -- what make-sane writes -- and reject
-        ## empty tokens: a leading/trailing/double space yields an empty token
-        ## that passes the count check yet serializes to a malformed bridge
-        ## (e.g. `Bridge obfs4 ` strips to `Bridge obfs4`, an addressless line).
-        bridge_bit_list: list[str] = bridge_line.strip().split(" ")
+        ## Tokenize the STRIPPED form (what make-sane writes) the way Tor does:
+        ## collapse runs of ASCII spaces and DROP the empty tokens they produce
+        ## (Tor's SPLIT_IGNORE_BLANK). An interior double space is then accepted
+        ## (Tor accepts it), while a leading/trailing/missing token can neither
+        ## inflate the count nor shift the transport index. Tab/newline are
+        ## already rejected as control chars, so only ASCII spaces reach here --
+        ## do NOT use str.split() (no arg): it also breaks on U+00A0, which Tor
+        ## does not treat as whitespace, desynchronizing the tokens from Tor's.
+        bridge_bit_list: list[str] = [
+            token for token in bridge_line.strip().split(" ") if token
+        ]
         ## A bridge line is re-emitted VERBATIM, so it must be a real `Bridge`
         ## directive -- otherwise a client could smuggle any directive whose
         ## second token is a known transport, above all a second
         ## `ClientTransportPlugin ... exec <attacker path>`, past the pinned
-        ## line the generator writes.
-        if (
-            bridge_bit_list[0] != "Bridge"
-            or len(bridge_bit_list) < 3
-            or "" in bridge_bit_list
-        ):
+        ## line the generator writes. Check the length first so the index reads
+        ## below are safe on a too-short (or empty) token list.
+        if len(bridge_bit_list) < 3 or bridge_bit_list[0] != "Bridge":
             return "Bridge line is not a well-formed Bridge directive!"
         bridge_type_set.add(bridge_bit_list[1])
 
