@@ -3,39 +3,58 @@
 ## Copyright (C) 2024 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
 ## See the file COPYING for copying conditions.
 
-set -o errexit
-set -o nounset
-set -o errtrace
-set -o pipefail
-shopt -s inherit_errexit
-shopt -s shift_verbose
-export LC_ALL=C
-
-true "$0: START"
-
-state_arg="${1:-}"
-if [ -z "${state_arg}" ]; then
-   echo "$0: Missing argument."
-   exit 1
+## provides was_executed
+# shellcheck source=../../../../helper-scripts/usr/libexec/helper-scripts/check_runtime.bsh
+source "${HELPER_SCRIPTS_PATH:-}"/usr/libexec/helper-scripts/check_runtime.bsh || true
+if ! declare -F was_executed >/dev/null; then
+   printf '%s\n' "$0: ERROR: cannot source check_runtime.bsh!" >&2
+   ## Source-safe bail: was_executed is unavailable here, so gate on 'return'
+   ## itself -- it succeeds only when sourced (bail without killing the caller)
+   ## and errors when executed, falling through to exit.
+   ## shellcheck cannot model that a top-level 'return' fails when executed, so
+   ## it reads 'exit 1' as unreachable (SC2317); it is reached on execution.
+   # shellcheck disable=SC2317
+   return 1 2>/dev/null || exit 1
 fi
 
-case "${state_arg}" in
-   'reload')
-      /usr/bin/systemctl --no-pager reload tor@default
-      ;;
-   'restart')
-      /usr/bin/systemctl --no-pager restart tor@default
-      ;;
-   'stop')
-      /usr/bin/systemctl --no-pager stop tor@default
-      ;;
-   'status')
-      /usr/bin/systemctl --no-pager status tor@default
-      ;;
-   *)
-     echo "$0: Invalid argument."
-     exit 1
-     ;;
-esac
+tcp_tor_control() {
+   local state_arg="${1:-}"
+   if [ -z "${state_arg}" ]; then
+      printf '%s\n' "$0: Missing argument." >&2
+      return 1
+   fi
 
-true "$0: END"
+   ## SYSTEMCTL_BIN is a test seam (default is the real binary); the verb is
+   ## whitelisted by the case below, so passing state_arg straight through
+   ## cannot smuggle a different systemctl action.
+   local systemctl_bin="${SYSTEMCTL_BIN:-/usr/bin/systemctl}"
+
+   case "${state_arg}" in
+      'reload' | 'restart' | 'stop' | 'status')
+         "${systemctl_bin}" --no-pager "${state_arg}" tor@default
+         ;;
+      *)
+         printf '%s\n' "$0: Invalid argument." >&2
+         return 1
+         ;;
+   esac
+}
+
+main() {
+   set -o errexit
+   set -o nounset
+   set -o errtrace
+   set -o pipefail
+   shopt -s inherit_errexit
+   shopt -s shift_verbose
+   export LC_ALL=C
+
+   true "$0: START"
+   tcp_tor_control "$@"
+   true "$0: END"
+}
+
+## Only auto-run when executed, not when sourced (unit tests source it).
+if was_executed "${BASH_SOURCE[0]}"; then
+   main "$@"
+fi

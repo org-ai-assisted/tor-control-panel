@@ -12,6 +12,7 @@ some reason.
 """
 
 import copy
+import json
 import os
 import re
 import subprocess
@@ -388,9 +389,19 @@ def tcpl_make_tor_conf_info_sane(
         out_tor_conf_info.bridge_type_set.clear()
         out_tor_conf_info.bridge_line_list.clear()
 
-    ## Trim leading and trailing whitespace from the bridge line list.
+    ## Canonicalize each bridge line's whitespace the way Tor's own tokenizer
+    ## does: strip the ends and collapse interior runs of ASCII spaces to a
+    ## single space (dropping the empty tokens they create). This is the one
+    ## place the stored line is rewritten, so every later parse site -- the
+    ## bridge-type check below, tcpl_serialize_torrc, tcpl_adjust_etc_resolv_conf,
+    ## and the torrc reloader -- then reads token[1] as the transport Tor will
+    ## actually use, and an interior double space the GUI produced survives as a
+    ## valid, canonical directive instead of a desynchronized split. NOT
+    ## str.split() (no arg): that also splits on U+00A0, which Tor keeps literal.
     for idx, bridge_line in enumerate(out_tor_conf_info.bridge_line_list):
-        out_tor_conf_info.bridge_line_list[idx] = bridge_line.strip()
+        out_tor_conf_info.bridge_line_list[idx] = " ".join(
+            token for token in bridge_line.strip().split(" ") if token
+        )
 
     ## Don't allow unrecognized proxy or bridge types.
     for bridge_type in out_tor_conf_info.bridge_type_set:
@@ -539,7 +550,27 @@ def tcpl_parse_torrc(
             case "ClientTransportPlugin":
                 if not len(torrc_bit_list) > 1:
                     return "Insufficient arguments for ClientTransportPlugin!"
-                tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
+                transport_name: str = torrc_bit_list[1]
+                ## Only transports the panel itself emits are valid. Reject
+                ## any unknown transport, and pin the command (the exec path)
+                ## to the exact string the panel writes, so an attacker-chosen
+                ## `exec /tmp/evil` cannot ride in on a ClientTransportPlugin
+                ## line (config injection -> Tor launches an arbitrary binary).
+                if transport_name not in tcpl_bridge_transport_dict:
+                    return (
+                        "Unrecognized ClientTransportPlugin transport "
+                        + f"'{transport_name}'!"
+                    )
+                transport_command: str = " ".join(torrc_bit_list[2:])
+                if (
+                    transport_command
+                    != tcpl_bridge_transport_dict[transport_name]
+                ):
+                    return (
+                        "Unexpected ClientTransportPlugin command for "
+                        + f"transport '{transport_name}'!"
+                    )
+                tor_conf_info.bridge_type_set.add(transport_name)
             case "Bridge":
                 if not len(torrc_bit_list) > 1:
                     return "Insufficient arguments for Bridge line!"
@@ -639,10 +670,68 @@ def tcpl_parse_torrc(
     return tor_conf_info
 
 
-def tcpl_write_torrc(tor_conf_info: TcplTorConfInfo) -> None:
+## Fields the client sends to the privileged generator. bridges_enabled and
+## bridge_type_set are intentionally NOT transmitted: the generator derives
+## them from the bridge line list, so the client cannot assert an inconsistent
+## pair.
+tcpl_payload_field_list: list[str] = [
+    "network_enabled",
+    "bridge_line_list",
+    "proxy_type",
+    "proxy_host",
+    "proxy_port",
+    "proxy_username",
+    "proxy_password",
+]
+
+
+def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
     """
-    Writes the Tor Control Panel torrc file. Note that this function assumes
-    the data in tor_conf_info has been validated already.
+    Reports whether a string carries a character Tor would treat specially when
+    the panel re-emits it into a torrc line, so the written file would mean
+    something other than the client's typed value:
+      - a control character (newline/CR/NUL/tab/...) could inject a second
+        directive;
+      - '#' anywhere starts a comment, silently TRUNCATING the rest of the
+        line (a host, a credential, or a bridge's trailing options vanish).
+    Two more are special only by POSITION; an interior one is literal to Tor
+    and MUST be preserved (e.g. a `DOMAIN\\user` SOCKS5 name, or `ab"cd`), so
+    reject only the dangerous position:
+      - a TRAILING '\\' is a line continuation that splices the next line in,
+        producing a file Tor refuses to load;
+      - a LEADING '"' opens a quoted, C-escaped value and re-lexes it (an
+        unterminated quote makes the file unloadable).
+    Reject these at the write boundary rather than install a torrc Tor reads
+    differently than intended.
+    """
+
+    if any(
+        ord(char) < 0x20 or ord(char) == 0x7F or char == "#"
+        for char in value
+    ):
+        return True
+    ## Judge the position hazards (trailing '\', leading '"') on the STRIPPED
+    ## form, because the stripped form is what round-trips: make-sane strips a
+    ## bridge line before writing it, and the reloader strips every torrc line it
+    ## reads back (tcpl_parse_torrc). So a hazard masked by surrounding
+    ## whitespace -- including a Unicode space str.strip() removes but Tor does
+    ## not (U+00A0) -- re-appears on the written or reloaded line and must be
+    ## caught. A non-ASCII-padded value is independently refused downstream by
+    ## the writer's unicode-show, so judging the raw form would only accept here
+    ## what the pipeline rejects later (or reloads as a bare trailing '\'). The
+    ## control-char/'#' check stays on the raw value: an interior one is unsafe
+    ## regardless of position.
+    stripped: str = value.strip()
+    return stripped.endswith("\\") or stripped.startswith('"')
+
+
+def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
+    """
+    Builds the Tor Control Panel torrc text from already-validated conf info.
+    Runs privileged (the generator), NOT in the unprivileged client: the
+    ClientTransportPlugin command is taken from tcpl_bridge_transport_dict
+    keyed by the bridge type, so an attacker-chosen exec path can never appear
+    in the output.
     """
 
     ## REMINDER: This routine intentionally ignores
@@ -714,6 +803,135 @@ Socks5ProxyUsername {tor_conf_info.proxy_username}
 Socks5ProxyPassword {tor_conf_info.proxy_password}
 """
 
+    return torrc_contents
+
+
+def tcpl_marshal_tor_conf_info(tor_conf_info: TcplTorConfInfo) -> str:
+    """
+    Serializes conf info to the JSON payload the client sends to the privileged
+    generator. Only structured, typed fields cross the privilege boundary --
+    never torrc text -- so the privileged side, not the client, decides what
+    torrc directives get written.
+    """
+
+    payload: dict[str, object] = {
+        field_name: getattr(tor_conf_info, field_name)
+        for field_name in tcpl_payload_field_list
+    }
+    return json.dumps(payload)
+
+
+def tcpl_unmarshal_tor_conf_info(payload: str) -> TcplTorConfInfo | str:
+    """
+    Rebuilds conf info from an UNTRUSTED client JSON payload, strictly checking
+    every field's type and rejecting any string that carries a control
+    character (a directive-injection attempt). bridges_enabled and
+    bridge_type_set are DERIVED from the bridge line list, never taken from the
+    client. Returns an error string on any problem.
+    """
+
+    try:
+        raw_payload: object = json.loads(payload)
+    except (ValueError, TypeError) as parse_exc:
+        return f"Malformed configuration payload: {parse_exc}"
+    if not isinstance(raw_payload, dict):
+        return "Configuration payload is not an object!"
+    if set(raw_payload.keys()) != set(tcpl_payload_field_list):
+        return "Configuration payload has unexpected fields!"
+
+    network_enabled: object = raw_payload["network_enabled"]
+    if network_enabled is not None and not isinstance(network_enabled, bool):
+        return "Field 'network_enabled' must be a boolean or null!"
+
+    bridge_line_list: object = raw_payload["bridge_line_list"]
+    if not isinstance(bridge_line_list, list):
+        return "Field 'bridge_line_list' must be a list!"
+    bridge_type_set: set[str] = set()
+    for bridge_line in bridge_line_list:
+        if not isinstance(bridge_line, str):
+            return "Field 'bridge_line_list' must contain only strings!"
+        if tcpl_field_has_torrc_unsafe_char(bridge_line):
+            return "Bridge line contains a torrc-unsafe character!"
+        ## Tokenize the STRIPPED form (what make-sane writes) the way Tor does:
+        ## collapse runs of ASCII spaces and DROP the empty tokens they produce
+        ## (Tor's SPLIT_IGNORE_BLANK). An interior double space is then accepted
+        ## (Tor accepts it), while a leading/trailing/missing token can neither
+        ## inflate the count nor shift the transport index. Tab/newline are
+        ## already rejected as control chars, so only ASCII spaces reach here --
+        ## do NOT use str.split() (no arg): it also breaks on U+00A0, which Tor
+        ## does not treat as whitespace, desynchronizing the tokens from Tor's.
+        bridge_bit_list: list[str] = [
+            token for token in bridge_line.strip().split(" ") if token
+        ]
+        ## A bridge line is re-emitted VERBATIM, so it must be a real `Bridge`
+        ## directive -- otherwise a client could smuggle any directive whose
+        ## second token is a known transport, above all a second
+        ## `ClientTransportPlugin ... exec <attacker path>`, past the pinned
+        ## line the generator writes. Check the length first so the index reads
+        ## below are safe on a too-short (or empty) token list.
+        if len(bridge_bit_list) < 3 or bridge_bit_list[0] != "Bridge":
+            return "Bridge line is not a well-formed Bridge directive!"
+        bridge_type_set.add(bridge_bit_list[1])
+
+    proxy_type: object = raw_payload["proxy_type"]
+    if proxy_type is not None and (
+        not isinstance(proxy_type, str)
+        or proxy_type not in tcpl_proxy_type_list[1:]
+    ):
+        return "Field 'proxy_type' is not a recognized proxy type!"
+
+    proxy_port: object = raw_payload["proxy_port"]
+    if proxy_port is not None and (
+        not isinstance(proxy_port, int)
+        or isinstance(proxy_port, bool)
+        or not 1 <= proxy_port <= 65535
+    ):
+        return "Field 'proxy_port' must be a port number or null!"
+
+    for str_field_name in (
+        "proxy_host",
+        "proxy_username",
+        "proxy_password",
+    ):
+        str_field_value: object = raw_payload[str_field_name]
+        if str_field_value is None:
+            continue
+        if not isinstance(str_field_value, str):
+            return f"Field '{str_field_name}' must be a string or null!"
+        if tcpl_field_has_torrc_unsafe_char(str_field_value):
+            return f"Field '{str_field_name}' contains a torrc-unsafe character!"
+        ## Each of these is written as a single torrc-directive value
+        ## (`Socks5ProxyUsername <v>`, `HTTPSProxy <host>:<port>`, ...). A
+        ## space splits that into extra tokens: Tor accepts it, but the
+        ## panel's reader then rejects the line and loses the value on reload,
+        ## so refuse it at the write boundary rather than install an unreadable
+        ## file.
+        if " " in str_field_value:
+            return f"Field '{str_field_name}' must not contain a space!"
+
+    return TcplTorConfInfo(
+        network_enabled=network_enabled,
+        bridges_enabled=len(bridge_line_list) > 0,
+        bridge_type_set=bridge_type_set,
+        bridge_line_list=list(bridge_line_list),
+        proxy_type=proxy_type,
+        proxy_host=raw_payload["proxy_host"],
+        proxy_port=proxy_port,
+        proxy_username=raw_payload["proxy_username"],
+        proxy_password=raw_payload["proxy_password"],
+    )
+
+
+def tcpl_write_torrc(tor_conf_info: TcplTorConfInfo) -> None:
+    """
+    Pushes the Tor configuration to the privileged generator over the
+    root-owned comm FIFO as a structured JSON payload. The privileged side
+    validates it and generates the torrc; this unprivileged client never sends
+    torrc text.
+    """
+
+    payload: str = tcpl_marshal_tor_conf_info(tor_conf_info)
+
     write_exec_obj: subprocess.Popen[str] = tcpl_run_privileged_task_async(
         "tcp-write-torrc"
     )
@@ -738,7 +956,7 @@ Socks5ProxyPassword {tor_conf_info.proxy_password}
             raise PermissionError(
                 f"Cannot write to comm FIFO at '{str(tcpl_torrc_comm_fifo)}'!"
             )
-        tcpl_torrc_comm_fifo.write_text(torrc_contents, encoding="utf-8")
+        tcpl_torrc_comm_fifo.write_text(payload, encoding="utf-8")
 
         stdout_data: str
         stderr_data: str

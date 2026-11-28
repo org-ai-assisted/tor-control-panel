@@ -3,5 +3,5 @@
 ## Copyright (c) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
 ## See the file COPYING for copying conditions.
 
-from tor_control_panel import tcp_validate_torrc
-tcp_validate_torrc.main()
+from tor_control_panel import tcp_generate_torrc
+tcp_generate_torrc.main()
