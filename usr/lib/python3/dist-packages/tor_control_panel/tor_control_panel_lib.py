@@ -682,20 +682,25 @@ def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
     something other than the client's typed value:
       - a control character (newline/CR/NUL/tab/...) could inject a second
         directive;
-      - '#' starts a comment, silently TRUNCATING the rest of the line (a
-        host, a credential, or a bridge's trailing options just vanish);
-      - '\\' at end-of-line is a line continuation that SPLICES the next line
-        in, producing a file Tor refuses to load;
-      - '"' opens a quoted value with C escapes, so a value carrying one is
-        re-lexed (an unterminated quote makes the file unloadable).
-    Reject them all at the write boundary rather than install a torrc Tor
-    reads differently than intended.
+      - '#' anywhere starts a comment, silently TRUNCATING the rest of the
+        line (a host, a credential, or a bridge's trailing options vanish).
+    Two more are special only by POSITION; an interior one is literal to Tor
+    and MUST be preserved (e.g. a `DOMAIN\\user` SOCKS5 name, or `ab"cd`), so
+    reject only the dangerous position:
+      - a TRAILING '\\' is a line continuation that splices the next line in,
+        producing a file Tor refuses to load;
+      - a LEADING '"' opens a quoted, C-escaped value and re-lexes it (an
+        unterminated quote makes the file unloadable).
+    Reject these at the write boundary rather than install a torrc Tor reads
+    differently than intended.
     """
 
-    return any(
-        ord(char) < 0x20 or ord(char) == 0x7F or char in '#\\"'
+    if any(
+        ord(char) < 0x20 or ord(char) == 0x7F or char == "#"
         for char in value
-    )
+    ):
+        return True
+    return value.endswith("\\") or value.startswith('"')
 
 
 def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
