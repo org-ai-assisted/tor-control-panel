@@ -8,7 +8,13 @@
 source "${HELPER_SCRIPTS_PATH:-}"/usr/libexec/helper-scripts/check_runtime.bsh || true
 if ! declare -F was_executed >/dev/null; then
    printf '%s\n' "$0: ERROR: cannot source check_runtime.bsh!" >&2
-   exit 1
+   ## Source-safe bail: was_executed is unavailable here, so gate on 'return'
+   ## itself -- it succeeds only when sourced (bail without killing the caller)
+   ## and errors when executed, falling through to exit.
+   ## shellcheck cannot model that a top-level 'return' fails when executed, so
+   ## it reads 'exit 1' as unreachable (SC2317); it is reached on execution.
+   # shellcheck disable=SC2317
+   return 1 2>/dev/null || exit 1
 fi
 
 tcp_tor_control() {

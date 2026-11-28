@@ -700,7 +700,13 @@ def tcpl_field_has_torrc_unsafe_char(value: str) -> bool:
         for char in value
     ):
         return True
-    return value.endswith("\\") or value.startswith('"')
+    ## Callers strip/normalize a field before writing it, so a position hazard
+    ## masked by surrounding whitespace (a trailing '\' hidden behind a space, a
+    ## leading '"' behind one) must be judged on the STRIPPED form -- else the
+    ## strip re-exposes it in the written line. The control-char/'#' check stays
+    ## on the raw value: an interior one is unsafe regardless of position.
+    stripped: str = value.strip()
+    return stripped.endswith("\\") or stripped.startswith('"')
 
 
 def tcpl_serialize_torrc(tor_conf_info: TcplTorConfInfo) -> str:
