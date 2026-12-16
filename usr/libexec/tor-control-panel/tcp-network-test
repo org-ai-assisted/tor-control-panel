@@ -24,7 +24,6 @@ fi
 curl_extra_arg_list=()
 
 if [ -n "${proxy_config_str}" ]; then
-  readarray -t proxy_config_list <<< "${proxy_config_str}"
   proxy_type=""
   proxy_host=""
   proxy_port=""

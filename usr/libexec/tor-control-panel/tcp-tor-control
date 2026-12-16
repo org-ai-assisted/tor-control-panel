@@ -15,7 +15,7 @@ true "$0: START"
 
 state_arg="${1:-}"
 if [ -z "${state_arg}" ]; then
-   echo "$0: Missing argument."
+   printf '%s\n' "$0: Missing argument." >&2
    exit 1
 fi
 
@@ -36,7 +36,7 @@ case "${state_arg}" in
       /usr/bin/systemctl --no-pager status tor@default
       ;;
    *)
-     echo "$0: Invalid argument."
+     printf '%s\n' "$0: Invalid argument." >&2
      exit 1
      ;;
 esac
