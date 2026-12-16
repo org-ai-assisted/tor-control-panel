@@ -470,7 +470,11 @@ def tcpl_make_tor_conf_info_sane(
     ## Don't allow mismatched bridge type info.
     for bridge_line in out_tor_conf_info.bridge_line_list:
         bridge_bit_list: list[str] = bridge_line.split(" ")
-        assert len(bridge_bit_list) > 1
+        ## A caller-supplied empty / malformed bridge line (no type token) is a
+        ## config error, not an internal invariant: return the contract's error
+        ## string rather than raising AssertionError.
+        if len(bridge_bit_list) <= 1:
+            return f"Malformed bridge line '{bridge_line}' found!"
         if bridge_bit_list[1] not in out_tor_conf_info.bridge_type_set:
             return (
                 "Bridge line for unconfigured bridge type "
