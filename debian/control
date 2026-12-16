@@ -23,6 +23,8 @@ Depends: helper-scripts,
          python3-pyqt6,
          python3-stem,
          python3-yaml,
+         curl,
+         socat,
          ${misc:Depends}
 Breaks: anon-connection-wizard (<< 1:11.5-1)
 Replaces: anon-connection-wizard (<< 1:11.5-1)
