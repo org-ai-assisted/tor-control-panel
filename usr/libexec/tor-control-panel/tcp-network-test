@@ -99,6 +99,10 @@ if [ -n "${proxy_config_str}" ]; then
     fi
   fi
 
+  ## NOTE: proxy credentials reach the proxy in the clear: HTTP Basic auth is
+  ## base64 (not encrypted) over the cleartext http:// hop, and SOCKS5 RFC 1929
+  ## user/pass auth is cleartext on the wire. This is inherent to these proxy
+  ## auth schemes; typical use is a localhost / user-chosen proxy.
   if [ "${proxy_type}" = 'http' ]; then
     curl_extra_arg_list+=( "--proxy" "http://${proxy_host}:${proxy_port}" )
     if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
