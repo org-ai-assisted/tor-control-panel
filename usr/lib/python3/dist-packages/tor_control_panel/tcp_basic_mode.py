@@ -143,9 +143,13 @@ class InternetConnectionChecker(QObject):
                 tcpl_run_privileged_task_sync("anon-dns-add")
             )
             if dns_adjust_info.returncode != 0:
-                self.connectionAbsent.emit(dns_adjust_info.stderr)
+                self.connectionAbsent.emit(
+                    dns_adjust_info.stdout + dns_adjust_info.stderr
+                    or "anon-dns-add failed with no output"
+                )
                 return
 
+        dns_restore_failed: bool = False
         dns_restore_error: str = ""
         try:
             network_test_exec_obj: subprocess.Popen[str] = (
@@ -204,11 +208,16 @@ class InternetConnectionChecker(QObject):
                     tcpl_run_privileged_task_sync("anon-dns-remove")
                 )
                 if dns_remove_info.returncode != 0:
+                    ## Key off the return code, not the message: a nonzero exit
+                    ## with empty output (signal kill, silent failure) must not
+                    ## read as success.
+                    dns_restore_failed = True
                     dns_restore_error = (
                         dns_remove_info.stdout + dns_remove_info.stderr
+                        or "anon-dns-remove failed with no output"
                     )
 
-        if dns_restore_error != "":
+        if dns_restore_failed:
             ## Clearnet DNS could not be restored; report as a failure so the
             ## user is not left with clearnet DNS silently enabled.
             self.connectionAbsent.emit(dns_restore_error)
