@@ -800,14 +800,16 @@ def tcpl_write_torrc(torrc_contents: str) -> None:
     )
     assert write_exec_obj.stdin is not None
     try:
-        if not tcpl_write_all(write_exec_obj.stdin, torrc_contents):
-            write_exec_obj.stdin.close()
-            write_exec_obj.wait()
-            raise RuntimeError("Could not write all torrc contents!")
         stdout_data: str
         stderr_data: str
         try:
-            stdout_data, stderr_data = write_exec_obj.communicate(timeout=15)
+            ## communicate() writes stdin, reads stdout/stderr, and waits, all
+            ## bounded by the single timeout. A manual blocking write before
+            ## communicate() would not be covered by it: if the helper stops
+            ## reading and the payload exceeds the pipe buffer, it hangs.
+            stdout_data, stderr_data = write_exec_obj.communicate(
+                input=torrc_contents, timeout=15
+            )
         except subprocess.TimeoutExpired:
             # pylint: disable=raise-missing-from
             raise RuntimeError("Torrc file write timed out!")
