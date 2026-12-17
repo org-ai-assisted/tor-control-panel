@@ -758,6 +758,10 @@ is clicked or when a new log or file is selected.</i>"""
         if self.tor_conf_info.proxy_type is None:
             self.proxy_type_label.setText(tcpl_proxy_type_none_str)
             self.proxy_type_combo_box.setCurrentText(tcpl_proxy_type_none_str)
+            ## Reset the widget's internal type too (setCurrentText emits no
+            ## textActivated), else stale host/port/credentials stay populated
+            ## and enabled after a cancelled or rejected proxy edit.
+            self.proxy_config_widget.set_proxy_type(tcpl_proxy_type_none_str)
         else:
             assert self.tor_conf_info.proxy_host is not None
             assert self.tor_conf_info.proxy_port is not None
