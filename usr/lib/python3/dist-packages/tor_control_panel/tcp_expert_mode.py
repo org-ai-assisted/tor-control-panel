@@ -765,6 +765,12 @@ is clicked or when a new log or file is selected.</i>"""
             self.proxy_type_combo_box.setCurrentText(
                 self.tor_conf_info.proxy_type
             )
+            ## setCurrentText does not emit textActivated, so the widget's
+            ## internal proxy_type must be set explicitly; otherwise it stays
+            ## "None" and set_user/set_pass clear and disable the fields.
+            self.proxy_config_widget.set_proxy_type(
+                self.tor_conf_info.proxy_type
+            )
             self.proxy_config_widget.set_host(self.tor_conf_info.proxy_host)
             self.proxy_config_widget.set_port(
                 str(self.tor_conf_info.proxy_port)
@@ -972,7 +978,9 @@ is clicked or when a new log or file is selected.</i>"""
         self.tor_restarter.torStarted.connect(
             functools.partial(self.tor_active_changed, True)
         )
-        self.tor_restarter.torStartFailed.connect(tcp_show_tor_restart_error)
+        self.tor_restarter.torStartFailed.connect(
+            functools.partial(tcp_show_tor_restart_error, self)
+        )
         self.tor_restarter_thread = tcp_create_thread_for_object(
             self.tor_restarter
         )
