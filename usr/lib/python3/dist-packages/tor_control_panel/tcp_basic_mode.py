@@ -146,55 +146,73 @@ class InternetConnectionChecker(QObject):
                 self.connectionAbsent.emit(dns_adjust_info.stderr)
                 return
 
-        network_test_exec_obj: subprocess.Popen[str] = (
-            tcpl_run_privileged_task_async("tcp-network-test")
-        )
-        proxy_config_write_failed: bool = False
-
-        assert network_test_exec_obj.stdin is not None
-        assert tor_conf_info is not None
-        if tor_conf_info.proxy_type is not None:
-            proxy_config_str: str = ""
-            if tor_conf_info.proxy_type == tcpl_proxy_type_http_str:
-                proxy_config_str += "PROXY_TYPE=http\n"
-            elif tor_conf_info.proxy_type == tcpl_proxy_type_socks4_str:
-                proxy_config_str += "PROXY_TYPE=socks4\n"
-            elif tor_conf_info.proxy_type == tcpl_proxy_type_socks5_str:
-                proxy_config_str += "PROXY_TYPE=socks5\n"
-            if tor_conf_info.proxy_host is not None:
-                proxy_config_str += f"PROXY_HOST={tor_conf_info.proxy_host}\n"
-            if tor_conf_info.proxy_port is not None:
-                proxy_config_str += f"PROXY_PORT={tor_conf_info.proxy_port}\n"
-            if tor_conf_info.proxy_username is not None:
-                proxy_config_str += (
-                    f"PROXY_USER={tor_conf_info.proxy_username}\n"
-                )
-            if tor_conf_info.proxy_password is not None:
-                proxy_config_str += (
-                    f"PROXY_PASS={tor_conf_info.proxy_password}\n"
-                )
-            proxy_config_write_failed = not tcpl_write_all(
-                network_test_exec_obj.stdin, proxy_config_str
-            )
-
-        network_test_stderr: str
+        dns_restore_error: str = ""
         try:
-            _, network_test_stderr = network_test_exec_obj.communicate()
-        except Exception:
-            network_test_stderr = "Could not get network test stderr!"
-        if network_test_stderr != "":
-            network_check_error = network_test_stderr
+            network_test_exec_obj: subprocess.Popen[str] = (
+                tcpl_run_privileged_task_async("tcp-network-test")
+            )
+            proxy_config_write_failed: bool = False
 
-        if (
-            network_test_exec_obj.returncode == 0
-            and not proxy_config_write_failed
-        ):
-            internet_connection_found = True
+            assert network_test_exec_obj.stdin is not None
+            assert tor_conf_info is not None
+            if tor_conf_info.proxy_type is not None:
+                proxy_config_str: str = ""
+                if tor_conf_info.proxy_type == tcpl_proxy_type_http_str:
+                    proxy_config_str += "PROXY_TYPE=http\n"
+                elif tor_conf_info.proxy_type == tcpl_proxy_type_socks4_str:
+                    proxy_config_str += "PROXY_TYPE=socks4\n"
+                elif tor_conf_info.proxy_type == tcpl_proxy_type_socks5_str:
+                    proxy_config_str += "PROXY_TYPE=socks5\n"
+                if tor_conf_info.proxy_host is not None:
+                    proxy_config_str += (
+                        f"PROXY_HOST={tor_conf_info.proxy_host}\n"
+                    )
+                if tor_conf_info.proxy_port is not None:
+                    proxy_config_str += (
+                        f"PROXY_PORT={tor_conf_info.proxy_port}\n"
+                    )
+                if tor_conf_info.proxy_username is not None:
+                    proxy_config_str += (
+                        f"PROXY_USER={tor_conf_info.proxy_username}\n"
+                    )
+                if tor_conf_info.proxy_password is not None:
+                    proxy_config_str += (
+                        f"PROXY_PASS={tor_conf_info.proxy_password}\n"
+                    )
+                proxy_config_write_failed = not tcpl_write_all(
+                    network_test_exec_obj.stdin, proxy_config_str
+                )
 
-        if not clearnet_dns_already_enabled:
-            tcpl_run_privileged_task_sync("anon-dns-remove")
+            network_test_stderr: str
+            try:
+                _, network_test_stderr = network_test_exec_obj.communicate()
+            except Exception:
+                network_test_stderr = "Could not get network test stderr!"
+            if network_test_stderr != "":
+                network_check_error = network_test_stderr
 
-        if internet_connection_found:
+            if (
+                network_test_exec_obj.returncode == 0
+                and not proxy_config_write_failed
+            ):
+                internet_connection_found = True
+        finally:
+            ## Always restore the DNS state, even if the test above raised;
+            ## otherwise temporary clearnet DNS is left enabled on the Gateway.
+            if not clearnet_dns_already_enabled:
+                dns_remove_info: subprocess.CompletedProcess[str] = (
+                    tcpl_run_privileged_task_sync("anon-dns-remove")
+                )
+                if dns_remove_info.returncode != 0:
+                    dns_restore_error = (
+                        dns_remove_info.stdout + dns_remove_info.stderr
+                    )
+
+        if dns_restore_error != "":
+            ## Clearnet DNS could not be restored; report as a failure so the
+            ## user is not left with clearnet DNS silently enabled.
+            self.connectionAbsent.emit(dns_restore_error)
+        elif internet_connection_found:
             self.connectionPresent.emit()
         else:
             self.connectionAbsent.emit(network_check_error)
@@ -2165,7 +2183,7 @@ class BasicModeDialog(QDialog):
             self.tor_disable_succeeded
         )
         self.disable_tor_restarter.torStartFailed.connect(
-            tcp_show_tor_restart_error
+            functools.partial(tcp_show_tor_restart_error, self)
         )
 
         self.core_layout: QVBoxLayout = QVBoxLayout()
