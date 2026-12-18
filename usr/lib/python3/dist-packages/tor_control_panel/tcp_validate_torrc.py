@@ -30,7 +30,7 @@ def main() -> NoReturn:
     torrc_path: Path = Path(sys.argv[1])
     if not torrc_path.is_file():
         print(
-            "Specified path '{str(torrc_path)}' is not a file!",
+            f"Specified path '{str(torrc_path)}' is not a file!",
             file=sys.stderr,
         )
         sys.exit(1)

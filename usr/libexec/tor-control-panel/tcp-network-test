@@ -1,0 +1,125 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+set -o errexit
+set -o nounset
+set -o errtrace
+set -o pipefail
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+true "$0: START"
+
+network_test_url="http://network-test.debian.org"
+if [ -e /dev/stdin ]; then
+  ## Actually reading from /dev/stdin can result in a "Permission denied"
+  ## error.
+  proxy_config_str="$(cat)"
+else
+  proxy_config_str=""
+fi
+curl_extra_arg_list=()
+
+if [ -n "${proxy_config_str}" ]; then
+  proxy_type=""
+  proxy_host=""
+  proxy_port=""
+  proxy_user=""
+  proxy_pass=""
+  while read -r proxy_config_line || [ -n "${proxy_config_line}" ]; do
+    case "${proxy_config_line}" in
+      PROXY_TYPE=*)
+        proxy_type="${proxy_config_line#*=}"
+        ;;
+      PROXY_HOST=*)
+        proxy_host="${proxy_config_line#*=}"
+        ;;
+      PROXY_PORT=*)
+        proxy_port="${proxy_config_line#*=}"
+        ;;
+      PROXY_USER=*)
+        proxy_user="${proxy_config_line#*=}"
+        ;;
+      PROXY_PASS=*)
+        proxy_pass="${proxy_config_line#*=}"
+        ;;
+      *)
+        printf '%s\n' "ERROR: Unrecognized proxy config line '${proxy_config_line}'!" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "${proxy_config_str}"
+  if [ -z "${proxy_type}" ]; then
+    printf '%s\n' "ERROR: No proxy type provided in proxy config info!" >&2
+    exit 1
+  fi
+  if [ -z "${proxy_host}" ]; then
+    printf '%s\n' "ERROR: No proxy host provided in proxy config info!" >&2
+    exit 1
+  fi
+  if [ -z "${proxy_port}" ]; then
+    printf '%s\n' "ERROR: No proxy port provided in proxy config info!" >&2
+    exit 1
+  fi
+  if ! [[ "${proxy_type}" =~ ^(http|socks4|socks5)$ ]]; then
+    printf '%s\n' "ERROR: Invalid proxy type '${proxy_type}' specified!" >&2
+    exit 1
+  fi
+  if ! [[ "${proxy_port}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "ERROR: Proxy port '${proxy_port}' is not a positive non-zero integer!" >&2
+    exit 1
+  fi
+  if [ "${#proxy_port}" -gt 5 ]; then
+    printf '%s\n' "ERROR: Proxy port is out of range!" >&2
+    exit 1
+  fi
+  if [ "${proxy_port}" -gt 65535 ]; then
+    printf '%s\n' "ERROR: Proxy port is out of range!" >&2
+    exit 1
+  fi
+  if [ -n "${proxy_user}" ] && [[ "${proxy_user}" = *:* ]]; then
+    printf '%s\n' 'ERROR: Proxy user contains a colon, the network tester does not support this!' >&2
+    exit 1
+  fi
+  if [ "${proxy_type}" = 'socks5' ]; then
+    if [ -n "${proxy_user}" ] && [ -z "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks5 proxy user without proxy pass!" >&2
+      exit 1
+    elif [ -z "${proxy_user}" ] && [ -n "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks5 proxy pass without proxy user!" >&2
+      exit 1
+    fi
+  elif [ "${proxy_type}" = 'socks4' ]; then
+    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks4 proxy does not support authentication!" >&2
+      exit 1
+    fi
+  fi
+
+  ## NOTE: proxy credentials reach the proxy in the clear: HTTP Basic auth is
+  ## base64 (not encrypted) over the cleartext http:// hop, and SOCKS5 RFC 1929
+  ## user/pass auth is cleartext on the wire. This is inherent to these proxy
+  ## auth schemes; typical use is a localhost / user-chosen proxy.
+  if [ "${proxy_type}" = 'http' ]; then
+    curl_extra_arg_list+=( "--proxy" "http://${proxy_host}:${proxy_port}" )
+    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+      curl_extra_arg_list+=( "--proxy-user" "${proxy_user}:${proxy_pass}" )
+    fi
+  elif [ "${proxy_type}" = 'socks5' ]; then
+    curl_extra_arg_list+=( "--proxy" "socks5h://${proxy_host}:${proxy_port}" )
+    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+      curl_extra_arg_list+=( "--proxy-user" "${proxy_user}:${proxy_pass}" )
+    fi
+  elif [ "${proxy_type}" = 'socks4' ]; then
+    curl_extra_arg_list+=( "--proxy" "socks4a://${proxy_host}:${proxy_port}" )
+  fi
+fi
+
+if ! curl.anondist-orig --globoff --silent --max-time 10 --fail \
+  "${curl_extra_arg_list[@]}" -- "${network_test_url}"; then
+  printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?"
+  exit 1
+fi

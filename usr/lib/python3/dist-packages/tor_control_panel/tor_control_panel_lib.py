@@ -3,12 +3,11 @@
 ## Copyright (c) 2018 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
 ## See the file COPYING for copying conditions.
 
-# pylint: disable=broad-exception-caught, global-statement
+# pylint: disable=broad-exception-caught, global-statement, too-many-lines
 
 """
-Non-Qt Components that are shared between Tor Control Panel and Anon Connection
-Wizard. Can be used by other applications that need to interact with Tor for
-some reason.
+Non-Qt components that are shared between parts of Tor Control Panel. Can be
+used by other applications that need to interact with Tor.
 """
 
 import copy
@@ -16,10 +15,13 @@ import os
 import re
 import subprocess
 import sys
-import time
+import json
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import IO, Any
+
+from stem.control import Controller  # type: ignore
 
 whonix_gw_flag_file: Path = Path("/usr/share/anon-gw-base-files/gateway")
 
@@ -34,6 +36,7 @@ tcpl_priv_executor_map: dict[str, dict[str, list[str]]] = {
         ],
         "anon-dns-add": ["anon-dns-add"],
         "anon-dns-remove": ["anon-dns-remove"],
+        "tcp-network-test": ["tcp-network-test"],
     },
     "/usr/bin/pkexec": {
         "tor-config-sane": [
@@ -57,6 +60,9 @@ tcpl_priv_executor_map: dict[str, dict[str, list[str]]] = {
         ],
         "anon-dns-add": ["/usr/bin/anon-dns", "add"],
         "anon-dns-remove": ["/usr/bin/anon-dns", "remove"],
+        "tcp-network-test": [
+            "/usr/libexec/tor-control-panel/tcp-network-test"
+        ],
     },
     ## Maybe if some users want sudo support?
     # "/usr/bin/sudo": { ... },
@@ -64,7 +70,6 @@ tcpl_priv_executor_map: dict[str, dict[str, list[str]]] = {
 tcpl_priv_executor: str | None = None
 tcpl_torrc_dir: Path = Path("/usr/local/etc/torrc.d")
 tcpl_torrc_file: Path = Path(tcpl_torrc_dir, "40_tor_control_panel.conf")
-tcpl_torrc_comm_fifo: Path = Path("/run/tor-control-panel/tcp-write-torrc.fifo")
 tcpl_system_path: Path = Path(
     "/usr/lib/python3/dist-packages/tor_control_panel_lib.py"
 )
@@ -81,36 +86,37 @@ else:
 
 
 tcpl_bridge_type_none_str: str = "None"
-tcpl_proxy_type_none_str: str = "None"
 tcpl_bridge_type_custom_str: str = "Custom bridges"
-## These must be strings as they are displayed in the UI as well as used
-## internally. The first item of both these lists MUST be "None" and they both
-## MUST contain more than one item. The last item of the bridge type list MUST
-## be "Custom bridges".
-tcpl_bridge_type_list: list[str] = [
-    tcpl_bridge_type_none_str,
-    "obfs4",
-    "snowflake",
-    "meek_lite",
-    tcpl_bridge_type_custom_str,
-]
-tcpl_clearnet_dns_bridge_type_list: list[str] = [
-    "snowflake",
-    "meek_lite",
-]
-tcpl_proxy_type_list: list[str] = [
-    tcpl_proxy_type_none_str,
-    "HTTP / HTTPS",
-    "SOCKS4",
-    "SOCKS5",
-]
-
-
+## Keys are machine-readable names, values are human-readable names.
+tcpl_bridge_name_dict: dict[str, str] = {
+    "obfs4": "obfs4",
+    "webtunnel": "Webtunnel",
+    "meek_lite": "Meek",
+    "snowflake": "Snowflake",
+}
 tcpl_bridge_transport_dict: dict[str, str] = {
     "obfs4": "exec /usr/bin/obfs4proxy",
-    "snowflake": "exec /usr/bin/snowflake-client",
+    "webtunnel": "exec /usr/bin/lyrebird",
     "meek_lite": "exec /usr/bin/obfs4proxy",
+    "snowflake": "exec /usr/bin/snowflake-client",
 }
+tcpl_clearnet_dns_bridge_type_list: list[str] = [
+    "webtunnel",
+    "meek_lite",
+    "snowflake",
+]
+
+
+tcpl_proxy_type_none_str: str = "None"
+tcpl_proxy_type_http_str: str = "HTTP / HTTPS"
+tcpl_proxy_type_socks4_str: str = "SOCKS4"
+tcpl_proxy_type_socks5_str: str = "SOCKS5"
+tcpl_proxy_type_list: list[str] = [
+    tcpl_proxy_type_none_str,
+    tcpl_proxy_type_http_str,
+    tcpl_proxy_type_socks4_str,
+    tcpl_proxy_type_socks5_str,
+]
 
 
 tcpl_tor_run_path_str: str = "/run/tor"
@@ -145,6 +151,22 @@ class TcplTorStatusField(Enum):
     STATUS_TEXT = 3
 
 
+class TcplProxyValidateError(Enum):
+    """
+    Enum values for errors when validating proxy config info.
+    """
+
+    PROXY_MISSING_HOST = 1
+    PROXY_INVALID_HOST = 2
+    PROXY_PORT_NOT_INTEGER = 3
+    PROXY_PORT_OUT_OF_RANGE = 4
+    PROXY_DOES_NOT_SUPPORT_AUTH = 5
+    PROXY_SOCKS5_USER_WITHOUT_PASS = 6
+    PROXY_SOCKS5_PASS_WITHOUT_USER = 7
+    PROXY_SOCKS5_USER_LEN_BAD = 8
+    PROXY_SOCKS5_PASS_LEN_BAD = 9
+
+
 tcpl_tor_status_map: dict[TcplTorStatus, dict[TcplTorStatusField, str]] = {
     TcplTorStatus.UNKNOWN: {
         TcplTorStatusField.NAME: "unknown",
@@ -162,8 +184,8 @@ tcpl_tor_status_map: dict[TcplTorStatus, dict[TcplTorStatusField, str]] = {
         TcplTorStatusField.NAME: "stopped",
         TcplTorStatusField.COLOR: "#AF0000",
         TcplTorStatusField.STATUS_TEXT: """<p><b>Tor is not running.</b></p>
-<p>If Tor was stopped intentionally, you can restart it using the [Restart Tor]
-button below.</p>
+<p>If Tor was stopped intentionally, you can restart it using the
+<code>[Restart&nbsp;Tor]</code> button below.</p>
 <p>Hints:<br>
 In the <b>Logs</b> tab, check the content of torrc and inspect the Tor log and
 systemd journal.</p>""",
@@ -279,6 +301,35 @@ tcpl_torrc_header: str = """\
 """
 
 
+## WARNING: This is not foolproof, it only rejects obviously wrong hostnames
+## (like one starting with "http://"). Valid hostnames, IPv4 addresses, and
+## IPv6 addresses will pass, but so will many invalid combinations. An
+## exhaustive, foolproof solution would be extremely complicated due in part to
+## the very high difficulty of validating IPv6 addresses and the need to know
+## what TLDs are valid at any given time. We MUST NOT try to work around this
+## problem by doing DNS lookups as that could leak behavioral and configuration
+## data over clearnet.
+tcpl_hostname_validate_re: re.Pattern[str] = re.compile(
+    r"[-a-zA-Z0-9.\[\]:]*\Z"
+)
+
+
+def tcpl_write_all(str_file: IO[str], str_data: str) -> bool:
+    """
+    Writes all data to the provided file. Returns True on success, False on
+    failure.
+    """
+
+    try:
+        chars_written: int = str_file.write(str_data)
+        str_file.flush()
+        if chars_written != len(str_data):
+            return False
+    except Exception:
+        return False
+    return True
+
+
 def tcpl_get_privileged_task(task_name: str) -> list[str]:
     """
     Gets the command and arguments to pass to it to run a specified privileged
@@ -328,6 +379,7 @@ def tcpl_run_privileged_task_async(task_name: str) -> subprocess.Popen[str]:
         tcpl_get_privileged_task(task_name),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        stdin=subprocess.PIPE,
         encoding="utf-8",
     )
 
@@ -394,7 +446,7 @@ def tcpl_make_tor_conf_info_sane(
 
     ## Don't allow unrecognized proxy or bridge types.
     for bridge_type in out_tor_conf_info.bridge_type_set:
-        if bridge_type not in tcpl_bridge_type_list[1:-1]:
+        if bridge_type not in tcpl_bridge_transport_dict:
             return f"Unrecognized bridge type '{bridge_type}' found!"
     if (
         out_tor_conf_info.proxy_type is not None
@@ -418,7 +470,11 @@ def tcpl_make_tor_conf_info_sane(
     ## Don't allow mismatched bridge type info.
     for bridge_line in out_tor_conf_info.bridge_line_list:
         bridge_bit_list: list[str] = bridge_line.split(" ")
-        assert len(bridge_bit_list) > 1
+        ## A caller-supplied empty / malformed bridge line (no type token) is a
+        ## config error, not an internal invariant: return the contract's error
+        ## string rather than raising AssertionError.
+        if len(bridge_bit_list) <= 1:
+            return f"Malformed bridge line '{bridge_line}' found!"
         if bridge_bit_list[1] not in out_tor_conf_info.bridge_type_set:
             return (
                 "Bridge line for unconfigured bridge type "
@@ -427,27 +483,33 @@ def tcpl_make_tor_conf_info_sane(
 
     ## Don't allow a SOCKS5 username without a password, or vice-versa. Also
     ## disallow overly long SOCKS5 credentials.
-    if proxy_auth_type == "SOCKS5":
+    if proxy_auth_type == tcpl_proxy_type_socks5_str:
         if (
             tor_conf_info.proxy_username is None
             and tor_conf_info.proxy_password is not None
         ):
-            return "SOCKS5 password present without username!"
+            return (
+                f"{tcpl_proxy_type_socks5_str} password present without "
+                + "username!"
+            )
         if (
             tor_conf_info.proxy_username is not None
             and tor_conf_info.proxy_password is None
         ):
-            return "SOCKS5 username present without password!"
+            return (
+                f"{tcpl_proxy_type_socks5_str} username present without "
+                + "password!"
+            )
         if (
             tor_conf_info.proxy_username is not None
             and not 1 <= len(tor_conf_info.proxy_username) <= 255
         ):
-            return "SOCKS5 username too long!"
+            return f"{tcpl_proxy_type_socks5_str} username too long!"
         if (
             tor_conf_info.proxy_password is not None
             and not 1 <= len(tor_conf_info.proxy_password) <= 255
         ):
-            return "SOCKS5 password too long!"
+            return f"{tcpl_proxy_type_socks5_str} password too long!"
 
     return out_tor_conf_info
 
@@ -457,18 +519,14 @@ def tcpl_default_port_for_protocol(protocol: str) -> int:
     Returns the default port number for a proxy protocol.
     """
 
-    match protocol:
-        case "HTTP / HTTPS":
-            return 443
-        case "SOCKS4" | "SOCKS5":
-            return 1080
-        case _:
-            raise ValueError(f"Unrecognized protocol '{protocol}'!")
+    if protocol == tcpl_proxy_type_http_str:
+        return 443
+    if protocol in (tcpl_proxy_type_socks4_str, tcpl_proxy_type_socks5_str):
+        return 1080
+    raise ValueError(f"Unrecognized protocol '{protocol}'!")
 
 
 ## Config parser, splitting up would make it less readable.
-## TODO: Consider making it less painful to change our proxy name strings like
-## "HTTP / HTTPS" in the future.
 # pylint: disable=too-many-return-statements, too-many-branches, too-many-statements
 def tcpl_parse_torrc(
     torrc_file: Path = tcpl_torrc_file,
@@ -505,144 +563,159 @@ def tcpl_parse_torrc(
         ## split this way.
         torrc_bit_list: list[str] = torrc_line.split(" ")
 
-        match torrc_bit_list[0]:
-            case "DisableNetwork":
-                if len(torrc_bit_list) != 2:
-                    return "Invalid number of arguments for DisableNetwork!"
-                if tor_conf_info.network_enabled is not None:
-                    return "Multiple DisableNetwork lines found!"
-                match torrc_bit_list[1]:
-                    case "0":
-                        tor_conf_info.network_enabled = True
-                    case "1":
-                        tor_conf_info.network_enabled = False
-                    case _:
-                        return (
-                            "Unexpected DisableNetwork value "
-                            + f"'{torrc_bit_list[1]}'!"
-                        )
-            case "UseBridges":
-                if len(torrc_bit_list) != 2:
-                    return "Invalid number of arguments for UseBridges!"
-                if tor_conf_info.bridges_enabled is not None:
-                    return "Multiple UseBridges lines found!"
-                match torrc_bit_list[1]:
-                    case "0":
-                        tor_conf_info.bridges_enabled = False
-                    case "1":
-                        tor_conf_info.bridges_enabled = True
-                    case _:
-                        return (
-                            "Unexpected UseBridges value "
-                            + f"'{torrc_bit_list[1]}'!"
-                        )
-            case "ClientTransportPlugin":
-                if not len(torrc_bit_list) > 1:
-                    return "Insufficient arguments for ClientTransportPlugin!"
-                tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
-            case "Bridge":
-                if not len(torrc_bit_list) > 1:
-                    return "Insufficient arguments for Bridge line!"
-                tor_conf_info.bridge_line_list.append(torrc_line)
-            case "HTTPSProxy" | "Socks4Proxy" | "Socks5Proxy":
-                if not len(torrc_bit_list) == 2:
-                    return (
-                        "Invalid number of arguments for "
-                        + f"{torrc_bit_list[0]}!"
-                    )
-                if tor_conf_info.proxy_type is not None:
-                    return "Multiple proxies configured!"
-                match torrc_bit_list[0]:
-                    case "HTTPSProxy":
-                        tor_conf_info.proxy_type = "HTTP / HTTPS"
-                    case "Socks4Proxy":
-                        tor_conf_info.proxy_type = "SOCKS4"
-                        ## Suppresses any kind of proxy authentication setting
-                        ## being specified since SOCKS4 does not support
-                        ## authentication.
-                        proxy_auth_type = "SOCKS4"
-                    case "Socks5Proxy":
-                        tor_conf_info.proxy_type = "SOCKS5"
-                tor_conf_info.proxy_port = tcpl_default_port_for_protocol(
-                    tor_conf_info.proxy_type
+        if torrc_bit_list[0] == "DisableNetwork":
+            if len(torrc_bit_list) != 2:
+                return "Invalid number of arguments for DisableNetwork!"
+            if tor_conf_info.network_enabled is not None:
+                return "Multiple DisableNetwork lines found!"
+            if torrc_bit_list[1] == "0":
+                tor_conf_info.network_enabled = True
+            elif torrc_bit_list[1] == "1":
+                tor_conf_info.network_enabled = False
+            else:
+                return (
+                    "Unexpected DisableNetwork value "
+                    + f"'{torrc_bit_list[1]}'!"
                 )
-                ## TODO: Consider validating hostnames / IP addresses here.
-                host_str: str = torrc_bit_list[1]
-                host_bit_list: list[str] = host_str.split(":")
-                if len(host_bit_list) > 1:
-                    try:
-                        tor_conf_info.proxy_port = int(host_bit_list[-1])
-                        host_str = ":".join(host_bit_list[:-1])
-                    except Exception:
-                        ## The bit after the last colon wasn't a port number.
-                        ## Might be part of an IPv6 address, so ignore.
-                        pass
-                tor_conf_info.proxy_host = host_str
-            case "HTTPSProxyAuthenticator":
-                if not len(torrc_bit_list) == 2:
-                    return (
-                        "Invalid number of arguments for "
-                        + "HTTPSProxyAuthenticator!"
-                    )
-                if proxy_auth_type is not None:
-                    return (
-                        "Proxy authentication configured multiple times, or "
-                        + "when inappropriate!"
-                    )
-                auth_info: str = " ".join(torrc_bit_list[1:])
-                auth_bit_list: list[str] = auth_info.split(":", maxsplit=1)
-                if len(auth_bit_list) != 2:
-                    return (
-                        "No password provided to " + "HTTPSProxyAuthenticator!"
-                    )
-                proxy_auth_type = "HTTP / HTTPS"
-                tor_conf_info.proxy_username = auth_bit_list[0]
-                tor_conf_info.proxy_password = auth_bit_list[1]
-            case "Socks5ProxyUsername":
-                if not len(torrc_bit_list) == 2:
-                    return (
-                        "Invalid number of arguments for "
-                        + "Socks5ProxyUsername!"
-                    )
-                ## We have to tolerate proxy_auth_type already being set to
-                ## SOCKS5 since Tor uses separate config options for SOCKS5
-                ## username and password.
-                if proxy_auth_type is not None and proxy_auth_type != "SOCKS5":
-                    return (
-                        "Proxy authentication configured multiple times, or "
-                        + "when inappropriate!"
-                    )
-                if tor_conf_info.proxy_username is not None:
-                    return "Proxy authentication configured multiple times!"
-                proxy_auth_type = "SOCKS5"
-                tor_conf_info.proxy_username = " ".join(torrc_bit_list[1:])
-            case "Socks5ProxyPassword":
-                if not len(torrc_bit_list) == 2:
-                    return (
-                        "Invalid number of arguments for "
-                        + "Socks5ProxyPassword!"
-                    )
-                if proxy_auth_type is not None and proxy_auth_type != "SOCKS5":
-                    return (
-                        "Proxy authentication configured multiple times, or "
-                        + "when inappropriate!"
-                    )
-                if tor_conf_info.proxy_password is not None:
-                    return "Proxy authentication configured multiple times!"
-                proxy_auth_type = "SOCKS5"
-                tor_conf_info.proxy_password = " ".join(torrc_bit_list[1:])
-            case _:
-                return f"Unrecognized config command '{torrc_bit_list[0]}'!"
+        elif torrc_bit_list[0] == "UseBridges":
+            if len(torrc_bit_list) != 2:
+                return "Invalid number of arguments for UseBridges!"
+            if tor_conf_info.bridges_enabled is not None:
+                return "Multiple UseBridges lines found!"
+            if torrc_bit_list[1] == "0":
+                tor_conf_info.bridges_enabled = False
+            elif torrc_bit_list[1] == "1":
+                tor_conf_info.bridges_enabled = True
+            else:
+                return (
+                    "Unexpected UseBridges value "
+                    + f"'{torrc_bit_list[1]}'!"
+                )
+        elif torrc_bit_list[0] == "ClientTransportPlugin":
+            if not len(torrc_bit_list) > 1:
+                return "Insufficient arguments for ClientTransportPlugin!"
+            bridge_type: str = torrc_bit_list[1]
+            if bridge_type not in tcpl_bridge_transport_dict:
+                return (
+                    "Unexpected ClientTransportPlugin bridge type "
+                    + f"'{bridge_type}'!"
+                )
+            if torrc_line != (
+                f"ClientTransportPlugin {bridge_type} "
+                + f"{tcpl_bridge_transport_dict[bridge_type]}"
+            ):
+                return (
+                    "Rejecting potentially malicious client transport "
+                    + f"line '{torrc_line}'!"
+                )
+            tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
+        elif torrc_bit_list[0] == "Bridge":
+            if not len(torrc_bit_list) > 1:
+                return "Insufficient arguments for Bridge line!"
+            tor_conf_info.bridge_line_list.append(torrc_line)
+        elif torrc_bit_list[0] in ("HTTPSProxy", "Socks4Proxy", "Socks5Proxy"):
+            if not len(torrc_bit_list) == 2:
+                return (
+                    "Invalid number of arguments for "
+                    + f"{torrc_bit_list[0]}!"
+                )
+            if tor_conf_info.proxy_type is not None:
+                return "Multiple proxies configured!"
+            if torrc_bit_list[0] == "HTTPSProxy":
+                tor_conf_info.proxy_type = tcpl_proxy_type_http_str
+            elif torrc_bit_list[0] == "Socks4Proxy":
+                tor_conf_info.proxy_type = tcpl_proxy_type_socks4_str
+                ## Suppresses any kind of proxy authentication setting
+                ## being specified since SOCKS4 does not support
+                ## authentication.
+                proxy_auth_type = tcpl_proxy_type_socks4_str
+            elif torrc_bit_list[0] == "Socks5Proxy":
+                tor_conf_info.proxy_type = tcpl_proxy_type_socks5_str
+            assert tor_conf_info.proxy_type is not None
+            tor_conf_info.proxy_port = tcpl_default_port_for_protocol(
+                tor_conf_info.proxy_type
+            )
+            host_str: str = torrc_bit_list[1]
+            host_bit_list: list[str] = host_str.split(":")
+            if len(host_bit_list) > 1:
+                try:
+                    tor_conf_info.proxy_port = int(host_bit_list[-1])
+                    host_str = ":".join(host_bit_list[:-1])
+                except Exception:
+                    ## The bit after the last colon wasn't a port number.
+                    ## Might be part of an IPv6 address, so ignore.
+                    pass
+            if not tcpl_hostname_validate_re.match(host_str):
+                return f"Invalid hostname '{host_str}' detected for proxy!"
+            tor_conf_info.proxy_host = host_str
+        elif torrc_bit_list[0] == "HTTPSProxyAuthenticator":
+            if not len(torrc_bit_list) > 1:
+                return (
+                    "Invalid number of arguments for "
+                    + "HTTPSProxyAuthenticator!"
+                )
+            if proxy_auth_type is not None:
+                return (
+                    "Proxy authentication configured multiple times, or "
+                    + "when inappropriate!"
+                )
+            auth_info: str = " ".join(torrc_bit_list[1:])
+            auth_bit_list: list[str] = auth_info.split(":", maxsplit=1)
+            if len(auth_bit_list) != 2:
+                return (
+                    "No password provided to " + "HTTPSProxyAuthenticator!"
+                )
+            proxy_auth_type = tcpl_proxy_type_http_str
+            tor_conf_info.proxy_username = auth_bit_list[0]
+            tor_conf_info.proxy_password = auth_bit_list[1]
+        elif torrc_bit_list[0] == "Socks5ProxyUsername":
+            if not len(torrc_bit_list) > 1:
+                return (
+                    "Invalid number of arguments for "
+                    + "Socks5ProxyUsername!"
+                )
+            ## We have to tolerate proxy_auth_type already being set to
+            ## SOCKS5 since Tor uses separate config options for SOCKS5
+            ## username and password.
+            if proxy_auth_type is not None and proxy_auth_type != tcpl_proxy_type_socks5_str:
+                return (
+                    "Proxy authentication configured multiple times, or "
+                    + "when inappropriate!"
+                )
+            if tor_conf_info.proxy_username is not None:
+                return "Proxy authentication configured multiple times!"
+            proxy_auth_type = tcpl_proxy_type_socks5_str
+            tor_conf_info.proxy_username = " ".join(torrc_bit_list[1:])
+        elif torrc_bit_list[0] == "Socks5ProxyPassword":
+            if not len(torrc_bit_list) > 1:
+                return (
+                    "Invalid number of arguments for "
+                    + "Socks5ProxyPassword!"
+                )
+            if proxy_auth_type is not None and proxy_auth_type != tcpl_proxy_type_socks5_str:
+                return (
+                    "Proxy authentication configured multiple times, or "
+                    + "when inappropriate!"
+                )
+            if tor_conf_info.proxy_password is not None:
+                return "Proxy authentication configured multiple times!"
+            proxy_auth_type = tcpl_proxy_type_socks5_str
+            tor_conf_info.proxy_password = " ".join(torrc_bit_list[1:])
+        else:
+            return f"Unrecognized config command '{torrc_bit_list[0]}'!"
 
-    tor_conf_info = tcpl_make_tor_conf_info_sane(tor_conf_info, proxy_auth_type)
+    tor_conf_info = tcpl_make_tor_conf_info_sane(
+        tor_conf_info, proxy_auth_type
+    )
 
     return tor_conf_info
 
 
-def tcpl_write_torrc(tor_conf_info: TcplTorConfInfo) -> None:
+def tcpl_gen_torrc_contents(tor_conf_info: TcplTorConfInfo) -> str:
     """
-    Writes the Tor Control Panel torrc file. Note that this function assumes
-    the data in tor_conf_info has been validated already.
+    Generates a Tor configuration file from a TcplTorConfInfo object. Note
+    that this function assumes the data in tor_conf_info has been validated
+    already.
     """
 
     ## REMINDER: This routine intentionally ignores
@@ -675,78 +748,74 @@ ClientTransportPlugin {bridge_type} {tcpl_bridge_transport_dict[bridge_type]}
 """
         bridge_block += f"{bridge_line}\n"
     torrc_contents += f"{client_transport_block}{bridge_block}"
-    match tor_conf_info.proxy_type:
-        case "HTTP / HTTPS":
-            assert tor_conf_info.proxy_host is not None
-            assert tor_conf_info.proxy_port is not None
-            torrc_contents += f"""\
+    if tor_conf_info.proxy_type == tcpl_proxy_type_http_str:
+        assert tor_conf_info.proxy_host is not None
+        assert tor_conf_info.proxy_port is not None
+        torrc_contents += f"""\
 HTTPSProxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
-            if (
-                tor_conf_info.proxy_username is not None
-                or tor_conf_info.proxy_password is not None
-            ):
-                torrc_contents += f"""\
+        if (
+            tor_conf_info.proxy_username is not None
+            or tor_conf_info.proxy_password is not None
+        ):
+            torrc_contents += f"""\
 HTTPSProxyAuthenticator {tor_conf_info.proxy_username
 if tor_conf_info.proxy_username is not None
 else ""}:{tor_conf_info.proxy_password
 if tor_conf_info.proxy_password is not None
 else ""}
 """
-        case "SOCKS4":
-            assert tor_conf_info.proxy_host is not None
-            assert tor_conf_info.proxy_port is not None
-            torrc_contents += f"""\
+    elif tor_conf_info.proxy_type == tcpl_proxy_type_socks4_str:
+        assert tor_conf_info.proxy_host is not None
+        assert tor_conf_info.proxy_port is not None
+        torrc_contents += f"""\
 Socks4Proxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
-        case "SOCKS5":
-            assert tor_conf_info.proxy_host is not None
-            assert tor_conf_info.proxy_port is not None
-            torrc_contents += f"""\
+    elif tor_conf_info.proxy_type == tcpl_proxy_type_socks5_str:
+        assert tor_conf_info.proxy_host is not None
+        assert tor_conf_info.proxy_port is not None
+        torrc_contents += f"""\
 Socks5Proxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
-            if (
-                tor_conf_info.proxy_username is not None
-                and tor_conf_info.proxy_password is not None
-            ):
-                torrc_contents += f"""\
+        if (
+            tor_conf_info.proxy_username is not None
+            and tor_conf_info.proxy_password is not None
+        ):
+            torrc_contents += f"""\
 Socks5ProxyUsername {tor_conf_info.proxy_username}
 Socks5ProxyPassword {tor_conf_info.proxy_password}
 """
 
+    return torrc_contents
+
+
+def tcpl_write_torrc(torrc_contents: str) -> None:
+    """
+    Writes the Tor Control Panel torrc file. The backend will validate the
+    contents of the provided config string.
+    """
+
     write_exec_obj: subprocess.Popen[str] = tcpl_run_privileged_task_async(
         "tcp-write-torrc"
     )
+    assert write_exec_obj.stdin is not None
     try:
-        fifo_wait_count: int = 0
-        ## Technically this should be a tri-state but this is easier.
-        fifo_found: bool = False
-        fifo_writable: bool = False
-        while fifo_wait_count < 10:
-            time.sleep(0.1)
-            fifo_wait_count += 1
-            if tcpl_torrc_comm_fifo.is_fifo():
-                fifo_found = True
-                if os.access(tcpl_torrc_comm_fifo, os.W_OK):
-                    fifo_writable = True
-                    break
-        if not fifo_found:
-            raise FileNotFoundError(
-                f"No comm FIFO at '{str(tcpl_torrc_comm_fifo)}'!"
-            )
-        if not fifo_writable:
-            raise PermissionError(
-                f"Cannot write to comm FIFO at '{str(tcpl_torrc_comm_fifo)}'!"
-            )
-        tcpl_torrc_comm_fifo.write_text(torrc_contents, encoding="utf-8")
-
         stdout_data: str
         stderr_data: str
         try:
-            stdout_data, stderr_data = write_exec_obj.communicate(timeout=1)
-        except Exception:
+            ## communicate() writes stdin, reads stdout/stderr, and waits, all
+            ## bounded by the single timeout. A manual blocking write before
+            ## communicate() would not be covered by it: if the helper stops
+            ## reading and the payload exceeds the pipe buffer, it hangs.
+            stdout_data, stderr_data = write_exec_obj.communicate(
+                input=torrc_contents, timeout=15
+            )
+        except subprocess.TimeoutExpired:
             # pylint: disable=raise-missing-from
             raise RuntimeError("Torrc file write timed out!")
+        except Exception as e:
+            # pylint: disable=raise-missing-from
+            raise RuntimeError(f"Torrc file write failed: {str(e)}")
         if write_exec_obj.returncode != 0:
             raise RuntimeError(
                 f"Torrc file write failed: {stdout_data + stderr_data}"
@@ -767,9 +836,8 @@ def tcpl_adjust_etc_resolv_conf(bridge_line_list: list[str]) -> str | None:
 
     do_enable_clearnet_dns: bool = False
     for bridge_line in bridge_line_list:
-        bridge_bit_list: list[str] = bridge_line.split(" ", maxsplit=2)
-        assert len(bridge_bit_list) > 1
-        bridge_type: str = bridge_bit_list[1]
+        bridge_bit_list: list[str] = bridge_line.split(" ", maxsplit=1)
+        bridge_type: str = bridge_bit_list[0]
         if bridge_type in tcpl_clearnet_dns_bridge_type_list:
             do_enable_clearnet_dns = True
             break
@@ -822,3 +890,148 @@ def tcpl_bridge_lines_remove_prefix(bridge_line_list: list[str]) -> list[str]:
             )
         out_line_list.append(bridge_line.removeprefix("Bridge "))
     return out_line_list
+
+
+def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
+    """
+    Polls Tor to get the current bootstrap status.
+    """
+
+    out_dict: dict[str, str] = {}
+
+    try:
+        current_bootstrap_str: str = tor_controller.get_info(
+            "status/bootstrap-phase"
+        )
+        current_bootstrap_list: list[str] = current_bootstrap_str.split(" ")
+        for _ in range(1):
+            if current_bootstrap_list[0] != "NOTICE":
+                break
+            if current_bootstrap_list[1] != "BOOTSTRAP":
+                break
+            current_bootstrap_list = current_bootstrap_list[2:]
+            for bootstrap_item in current_bootstrap_list:
+                bootstrap_bit_list: list[str] = bootstrap_item.split("=")
+                if len(bootstrap_bit_list) != 2:
+                    out_dict = {}
+                    break
+                out_dict[bootstrap_bit_list[0]] = bootstrap_bit_list[1]
+    except Exception:
+        ## Can't get bootstrap info, return an empty dict
+        pass
+
+    return out_dict
+
+
+def tcpl_validate_bridge_lines(bridge_line_list: list[str]) -> str | None:
+    """
+    Checks if all bridge lines are valid. Returns None if so, or an error
+    message to display to the end user if not.
+    """
+
+    if len(bridge_line_list) == 1 and bridge_line_list[0] == "":
+        return "No bridge lines were provided!"
+
+    for bridge_line in bridge_line_list:
+        bridge_bit_list: list[str] = bridge_line.split(" ")
+        if len(bridge_bit_list) == 1 and bridge_bit_list[0] == "":
+            return "A bridge line is empty!"
+        if not bridge_bit_list[0] in tcpl_bridge_transport_dict:
+            return (
+                f"Bridge line '{bridge_line}' specifies an unknown bridge "
+                + "type!"
+            )
+    return None
+
+
+def tcpl_validate_proxy_info(
+    proxy_type: str,
+    proxy_host: str,
+    proxy_port: str,
+    proxy_user: str,
+    proxy_pass: str,
+) -> TcplProxyValidateError | None:
+    """
+    Validates that the provided proxy information is valid. Returns a value
+    explaining why it is invalid if it isn't valid, or None if it is valid.
+    """
+
+    if proxy_type == tcpl_proxy_type_none_str:
+        return None
+
+    if proxy_host == "":
+        return TcplProxyValidateError.PROXY_MISSING_HOST
+    if not tcpl_hostname_validate_re.match(proxy_host):
+        return TcplProxyValidateError.PROXY_INVALID_HOST
+
+    ## An empty port is valid, since the caller will fall back to the default
+    ## port if this is encountered.
+    if proxy_port != "":
+        try:
+            proxy_port_int: int = int(proxy_port)
+        except Exception:
+            return TcplProxyValidateError.PROXY_PORT_NOT_INTEGER
+        if not 1 <= proxy_port_int <= 65535:
+            return TcplProxyValidateError.PROXY_PORT_OUT_OF_RANGE
+
+    if proxy_user != "" or proxy_pass != "":
+        if proxy_type == tcpl_proxy_type_socks4_str:
+            return TcplProxyValidateError.PROXY_DOES_NOT_SUPPORT_AUTH
+        if proxy_type == tcpl_proxy_type_socks5_str:
+            if proxy_pass == "":
+                return TcplProxyValidateError.PROXY_SOCKS5_USER_WITHOUT_PASS
+            if proxy_user == "":
+                return TcplProxyValidateError.PROXY_SOCKS5_PASS_WITHOUT_USER
+            if not 1 <= len(proxy_user) <= 255:
+                return TcplProxyValidateError.PROXY_SOCKS5_USER_LEN_BAD
+            if not 1 <= len(proxy_pass) <= 255:
+                return TcplProxyValidateError.PROXY_SOCKS5_PASS_LEN_BAD
+
+    return None
+
+
+def tcpl_load_bridges_default_dict() -> dict[Any, Any]:
+    """
+    Loads built-in bridge information from tcpl_bridges_default_path.
+    """
+
+    bridges_default_json: str = tcpl_bridges_default_path.read_text(
+        encoding="utf-8"
+    )
+    bridges_default_dict: dict[Any, Any] = json.loads(bridges_default_json)
+    return bridges_default_dict
+
+
+def tcpl_get_default_bridges_for_type(
+    bridges_default_dict: dict[Any, Any],
+    bridge_type: str,
+) -> list[str]:
+    """
+    Extract bridge information for a bridge type from bridges_default_dict.
+    """
+
+    assert bridge_type in bridges_default_dict
+    bridge_list: Any = bridges_default_dict[bridge_type]
+    assert isinstance(bridge_list, list)
+    for bridge_str in bridge_list:
+        assert isinstance(bridge_str, str)
+    return bridge_list
+
+
+def tcpl_clean_up_bridge_lines_str(bridge_lines_str: str) -> str:
+    """
+    Removes blank lines, whitespace, and carriage returns from bridge lines
+    provided from an unreliable source (such as a user copy-paste). Note that
+    the returned string does NOT contain a terminating newline.
+    """
+
+    bridge_line_list: list[str] = bridge_lines_str.split("\n")
+    clean_bridge_line_list: list[str] = []
+    for bridge_line in bridge_line_list:
+        bridge_line = bridge_line.strip()
+        bridge_line = bridge_line.replace("\r", "")
+        if bridge_line != "":
+            clean_bridge_line_list.append(bridge_line)
+    ## Returning as string rather than string list so the result can be sent
+    ## over a Qt signal.
+    return "\n".join(clean_bridge_line_list)

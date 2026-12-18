@@ -8,7 +8,7 @@ tor-control-panel(8) -- Tor Controller
 
 ## SYNOPSIS
 
-tor-control-panel
+tor-control-panel <--basic|--expert>
 
 ## DESCRIPTION
 
