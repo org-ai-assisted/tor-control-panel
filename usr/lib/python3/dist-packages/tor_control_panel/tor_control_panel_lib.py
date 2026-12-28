@@ -13,6 +13,7 @@ used by other applications that need to interact with Tor.
 import copy
 import os
 import re
+import shlex
 import subprocess
 import sys
 import json
@@ -606,7 +607,8 @@ def tcpl_parse_torrc(
                 )
             tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
         elif torrc_bit_list[0] == "Bridge":
-            if not len(torrc_bit_list) > 1:
+            ## 'Bridge', transport, and address are all mandatory.
+            if len([x for x in torrc_bit_list if x != ""]) < 3:
                 return "Insufficient arguments for Bridge line!"
             tor_conf_info.bridge_line_list.append(torrc_line)
         elif torrc_bit_list[0] in ("HTTPSProxy", "Socks4Proxy", "Socks5Proxy"):
@@ -641,6 +643,10 @@ def tcpl_parse_torrc(
                     ## The bit after the last colon wasn't a port number.
                     ## Might be part of an IPv6 address, so ignore.
                     pass
+            if not 1 <= tor_conf_info.proxy_port <= 65535:
+                return (
+                    f"Proxy port '{tor_conf_info.proxy_port}' is out of range!"
+                )
             if not tcpl_hostname_validate_re.match(host_str):
                 return f"Invalid hostname '{host_str}' detected for proxy!"
             tor_conf_info.proxy_host = host_str
@@ -899,7 +905,9 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
         current_bootstrap_str: str = tor_controller.get_info(
             "status/bootstrap-phase"
         )
-        current_bootstrap_list: list[str] = current_bootstrap_str.split(" ")
+        current_bootstrap_list: list[str] = shlex.split(
+            current_bootstrap_str
+        )
         for _ in range(1):
             if current_bootstrap_list[0] != "NOTICE":
                 break
@@ -907,7 +915,9 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
                 break
             current_bootstrap_list = current_bootstrap_list[2:]
             for bootstrap_item in current_bootstrap_list:
-                bootstrap_bit_list: list[str] = bootstrap_item.split("=")
+                bootstrap_bit_list: list[str] = bootstrap_item.split(
+                    "=", maxsplit=1
+                )
                 if len(bootstrap_bit_list) != 2:
                     out_dict = {}
                     break
@@ -937,6 +947,8 @@ def tcpl_validate_bridge_lines(bridge_line_list: list[str]) -> str | None:
                 f"Bridge line '{bridge_line}' specifies an unknown bridge "
                 + "type!"
             )
+        if len([x for x in bridge_bit_list if x != ""]) < 2:
+            return f"Bridge line '{bridge_line}' does not contain an address!"
     return None
 
 
