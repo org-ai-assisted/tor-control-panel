@@ -13,6 +13,7 @@ not useful outside of Tor Control Panel itself. Shared Qt code belongs here.
 import sys
 import copy
 import html
+import threading
 import time
 import subprocess
 from pathlib import Path
@@ -929,6 +930,8 @@ class TcpTorMonitor(QObject):
         self.file_watcher: QFileSystemWatcher | None = None
         self.tor_is_running: bool | None = None
         self.tor_controller: Controller | None = None
+        self.bootstrap_lock: threading.Lock = threading.Lock()
+        self.bootstrap_event_seen: bool = False
 
     def start_watch(self) -> None:
         """
@@ -996,6 +999,7 @@ class TcpTorMonitor(QObject):
                 )
                 self.tor_controller.authenticate(str(tcpl_tor_auth_path))
 
+                self.bootstrap_event_seen = False
                 ## Must precede the query below, otherwise an event that arrives
                 ## between the two is lost.
                 ##
@@ -1009,8 +1013,14 @@ class TcpTorMonitor(QObject):
                 current_bootstrap_dict: dict[str, str] = (
                     tcpl_get_tor_bootstrap_info(self.tor_controller)
                 )
-                if len(current_bootstrap_dict) != 0:
-                    self.emit_bootstrap_event_maybe(current_bootstrap_dict)
+                ## Events arrive on another thread. One that is already here is
+                ## at least as recent as the reply.
+                with self.bootstrap_lock:
+                    if (
+                        len(current_bootstrap_dict) != 0
+                        and not self.bootstrap_event_seen
+                    ):
+                        self.emit_bootstrap_event_maybe(current_bootstrap_dict)
 
                 tor_controller_connected = True
                 break
@@ -1035,7 +1045,9 @@ class TcpTorMonitor(QObject):
             return
 
         bootstrap_args: dict[str, str] = bootstrap_event.arguments
-        self.emit_bootstrap_event_maybe(bootstrap_args)
+        with self.bootstrap_lock:
+            self.bootstrap_event_seen = True
+            self.emit_bootstrap_event_maybe(bootstrap_args)
 
     def emit_bootstrap_event_maybe(
         self, bootstrap_args: dict[str, str]
