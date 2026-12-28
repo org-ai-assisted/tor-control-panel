@@ -15,6 +15,14 @@ true "$0: START"
 
 network_test_url="http://network-test.debian.org/nm"
 network_test_reply="NetworkManager is online"
+
+## In a proxy URL, a user name can contain a colon.
+percent_encode() {
+  local hex
+  hex="$(printf '%s' "$1" | od --address-radix=n --format=x1 --output-duplicates | tr --delete '\n')"
+  printf '%s' "${hex// /%}"
+}
+
 if [ -e /dev/stdin ]; then
   ## Actually reading from /dev/stdin can result in a "Permission denied"
   ## error.
@@ -22,7 +30,7 @@ if [ -e /dev/stdin ]; then
 else
   proxy_config_str=""
 fi
-curl_extra_arg_list=()
+curl_config=""
 
 if [ -n "${proxy_config_str}" ]; then
   proxy_type=""
@@ -86,8 +94,8 @@ if [ -n "${proxy_config_str}" ]; then
     printf '%s\n' "ERROR: Proxy port is out of range!" >&2
     exit 1
   fi
-  if [ -n "${proxy_user}" ] && [[ "${proxy_user}" = *:* ]]; then
-    printf '%s\n' 'ERROR: Proxy user contains a colon, the network tester does not support this!' >&2
+  if [ "${proxy_type}" = 'http' ] && [[ "${proxy_user}" = *:* ]]; then
+    printf '%s\n' 'ERROR: http proxy user contains a colon!' >&2
     exit 1
   fi
   if [ "${proxy_type}" = 'socks5' ]; then
@@ -105,23 +113,28 @@ if [ -n "${proxy_config_str}" ]; then
     fi
   fi
 
-  if [ "${proxy_type}" = 'http' ]; then
-    curl_extra_arg_list+=( "--proxy" "http://${proxy_host}:${proxy_port}" )
-    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
-      curl_extra_arg_list+=( "--proxy-user" "${proxy_user}:${proxy_pass}" )
-    fi
-  elif [ "${proxy_type}" = 'socks5' ]; then
-    curl_extra_arg_list+=( "--proxy" "socks5h://${proxy_host}:${proxy_port}" )
-    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
-      curl_extra_arg_list+=( "--proxy-user" "${proxy_user}:${proxy_pass}" )
-    fi
-  elif [ "${proxy_type}" = 'socks4' ]; then
-    curl_extra_arg_list+=( "--proxy" "socks4a://${proxy_host}:${proxy_port}" )
+  case "${proxy_type}" in
+    http)
+      proxy_url="http://"
+      ;;
+    socks5)
+      proxy_url="socks5h://"
+      ;;
+    socks4)
+      proxy_url="socks4a://"
+      ;;
+  esac
+  if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+    proxy_url+="$(percent_encode "${proxy_user}"):$(percent_encode "${proxy_pass}")@"
   fi
+  proxy_url+="${proxy_host}:${proxy_port}"
+  curl_config="proxy = \"${proxy_url}\""
 fi
 
+## The proxy is given on stdin, other users could see a password in the
+## arguments.
 if ! actual_reply="$(curl.anondist-orig --globoff --silent --max-time 10 --max-filesize 4096 --fail \
-  "${curl_extra_arg_list[@]}" -- "${network_test_url}")"; then
+  --config - -- "${network_test_url}" <<< "${curl_config}")"; then
   printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?" >&2
   exit 1
 fi

@@ -1054,6 +1054,29 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
     return out_dict
 
 
+def tcpl_bridge_address_ok(address: str) -> bool:
+    """
+    Tor accepts only an IP address here, with or without a port, and does not
+    start otherwise.
+    """
+
+    address_match: re.Match[str] | None = re.fullmatch(
+        r"(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+))(?::([0-9]+))?", address
+    )
+    try:
+        if address_match is None:
+            ## Tor does not support IPv6 zones here.
+            ipaddress.IPv6Address(address)
+            return "%" not in address
+        if address_match[1] is not None:
+            ipaddress.IPv6Address(address_match[1])
+        else:
+            ipaddress.IPv4Address(address_match[2])
+        return address_match[3] is None or 1 <= int(address_match[3]) <= 65535
+    except ValueError:
+        return False
+
+
 def tcpl_validate_bridge_lines(bridge_line_list: list[str]) -> str | None:
     """
     Checks if all bridge lines are valid. Returns None if so, or an error
@@ -1072,8 +1095,14 @@ def tcpl_validate_bridge_lines(bridge_line_list: list[str]) -> str | None:
                 f"Bridge line '{bridge_line}' specifies an unknown bridge "
                 + "type!"
             )
-        if len([x for x in bridge_bit_list if x.strip() != ""]) < 2:
+        bridge_arg_list: list[str] = bridge_line.split()
+        if len(bridge_arg_list) < 2:
             return f"Bridge line '{bridge_line}' does not contain an address!"
+        if not tcpl_bridge_address_ok(bridge_arg_list[1]):
+            return (
+                f"Bridge line '{bridge_line}' contains the invalid address "
+                + f"'{bridge_arg_list[1]}'!"
+            )
     return None
 
 
