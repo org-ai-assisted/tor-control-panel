@@ -556,11 +556,10 @@ def tcpl_make_tor_conf_info_sane(
             return f"{tcpl_proxy_type_socks5_str} password too long!"
 
     if (
-        proxy_auth_type == tcpl_proxy_type_http_str
-        and tor_conf_info.proxy_username is not None
-        and tor_conf_info.proxy_password is not None
+        tor_conf_info.proxy_type == tcpl_proxy_type_http_str
         and not tcpl_http_auth_len_ok(
-            tor_conf_info.proxy_username, tor_conf_info.proxy_password
+            tor_conf_info.proxy_username or "",
+            tor_conf_info.proxy_password or "",
         )
     ):
         return tcpl_proxy_auth_error_map[

@@ -1065,13 +1065,19 @@ class TcpTorMonitor(QObject):
             self.tor_is_running = True
             self.torActiveChanged.emit(True)
 
+        ## Even if there is nothing to connect to yet, so that no event of the
+        ## previous Tor process follows.
         if (
-            tcp_path_check(tcpl_tor_control_path.is_socket)
+            self.tor_controller is not None
+            and not self.tor_controller.is_alive()
+        ):
+            self.tor_controller.close()
+            self.tor_controller = None
+
+        if (
+            self.tor_controller is None
+            and tcp_path_check(tcpl_tor_control_path.is_socket)
             and tcp_path_check(tcpl_tor_auth_path.is_file)
-            and (
-                self.tor_controller is None
-                or not self.tor_controller.is_alive()
-            )
         ):
             self.try_connect_to_tor()
 
