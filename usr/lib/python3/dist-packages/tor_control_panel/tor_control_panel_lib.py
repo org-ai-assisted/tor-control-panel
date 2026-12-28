@@ -647,7 +647,10 @@ def tcpl_parse_torrc(
                     ## The bit after the last colon wasn't a port number.
                     ## Might be part of an IPv6 address, so ignore.
                     pass
-            if not 1 <= tor_conf_info.proxy_port <= 65535:
+            ## Without brackets, the last field can be part of an IPv6 address.
+            if not 1 <= tor_conf_info.proxy_port <= 65535 and (
+                ":" not in host_str or host_str.endswith("]")
+            ):
                 return (
                     f"Proxy port '{tor_conf_info.proxy_port}' is out of range!"
                 )
