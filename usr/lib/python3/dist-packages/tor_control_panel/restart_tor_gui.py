@@ -83,6 +83,8 @@ class RestartTorDialog(QDialog):
             self.tor_controller_connect_failed
         )
 
+        self.cleaning_up: bool = False
+
         self.tor_restarter: TcpTorRestarter = TcpTorRestarter()
         self.tor_restarter.torStarted.connect(self.tor_started)
         self.tor_restarter.torStartFailed.connect(self.tor_start_failed)
@@ -109,20 +111,27 @@ class RestartTorDialog(QDialog):
         Overrides QDialog.reject(), which Escape and closing the window call.
         """
 
-        self.safe_terminate()
+        ## The restart thread may still queue a signal while we wait for it.
+        self.cleaning_up = True
+        self.tor_restarter_thread.quit()
+        self.tor_restarter_thread.wait()
+        super().reject()
 
     def tor_started(self) -> None:
         """
         Begins monitoring Tor once it finishes startup.
         """
 
-        self.tor_monitor.start_watch()
+        if not self.cleaning_up:
+            self.tor_monitor.start_watch()
 
     def tor_start_failed(self, error_str: str) -> None:
         """
         Warns the user that Tor failed to start and exits the app.
         """
 
+        if self.cleaning_up:
+            return
         tcp_show_tor_restart_error(self, error_str)
         self.safe_terminate()
 
