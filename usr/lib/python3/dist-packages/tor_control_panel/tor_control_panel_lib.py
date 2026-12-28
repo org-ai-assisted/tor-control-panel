@@ -720,6 +720,8 @@ def tcpl_parse_torrc(
                 and bridge_arg_list[0] in tcpl_bridge_transport_dict
             ):
                 return "Insufficient arguments for Bridge line!"
+            if not any(map(tcpl_bridge_address_ok, bridge_arg_list[:2])):
+                return f"Invalid address in bridge line '{torrc_line}'!"
             tor_conf_info.bridge_line_list.append(torrc_line)
         elif torrc_bit_list[0] in ("HTTPSProxy", "Socks4Proxy", "Socks5Proxy"):
             if not len(torrc_bit_list) == 2:
