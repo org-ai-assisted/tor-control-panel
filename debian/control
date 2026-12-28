@@ -27,7 +27,7 @@ Depends: helper-scripts,
 Breaks: anon-connection-wizard (<< 1:11.5-1)
 Replaces: anon-connection-wizard (<< 1:11.5-1)
 Provides: anon-connection-wizard
-Recommends: obfs4proxy, tor
+Recommends: lyrebird, obfs4proxy, tor
 Description: Tor Control Graphical User Interfaces
  WARNING: Not (yet) a standalone ready to use outside of Whonix:
  .
