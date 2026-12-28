@@ -178,6 +178,7 @@ class TcplProxyValidateError(Enum):
     PROXY_AUTH_TRAILING_BACKSLASH = 13
     PROXY_AUTH_OUTER_WHITESPACE = 14
     PROXY_HTTP_USER_COLON = 15
+    PROXY_HTTP_AUTH_LEN_BAD = 16
 
 
 tcpl_proxy_auth_error_map: dict[TcplProxyValidateError, str] = {
@@ -200,6 +201,10 @@ tcpl_proxy_auth_error_map: dict[TcplProxyValidateError, str] = {
     ),
     TcplProxyValidateError.PROXY_HTTP_USER_COLON: (
         "The username of an HTTP proxy must not contain ':'!"
+    ),
+    TcplProxyValidateError.PROXY_HTTP_AUTH_LEN_BAD: (
+        "The username and password of an HTTP proxy must not be longer than "
+        + "510 characters together!"
     ),
 }
 
@@ -624,15 +629,14 @@ def tcpl_parse_torrc(
     )
     assert isinstance(tor_conf_info, TcplTorConfInfo)
 
-    if not torrc_file.is_file():
+    comment_re: re.Pattern[str] = re.compile(r"\s*#")
+    try:
+        torrc_contents: str = torrc_file.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return (
             f"Cannot read Tor configuration, file '{str(torrc_file)}' does "
             + "not exist!"
         )
-
-    comment_re: re.Pattern[str] = re.compile(r"\s*#")
-    try:
-        torrc_contents: str = torrc_file.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
         return f"Cannot read Tor configuration '{str(torrc_file)}': {str(e)}"
     for torrc_line in torrc_contents.split("\n"):
@@ -1094,8 +1098,12 @@ def tcpl_validate_proxy_info(
                 return TcplProxyValidateError.PROXY_SOCKS5_USER_LEN_BAD
             if not 1 <= len(proxy_pass) <= 255:
                 return TcplProxyValidateError.PROXY_SOCKS5_PASS_LEN_BAD
-        if proxy_type == tcpl_proxy_type_http_str and ":" in proxy_user:
-            return TcplProxyValidateError.PROXY_HTTP_USER_COLON
+        if proxy_type == tcpl_proxy_type_http_str:
+            if ":" in proxy_user:
+                return TcplProxyValidateError.PROXY_HTTP_USER_COLON
+            ## Tor rejects 512 or more characters, including the ':' between.
+            if len(proxy_user) + 1 + len(proxy_pass) >= 512:
+                return TcplProxyValidateError.PROXY_HTTP_AUTH_LEN_BAD
         for credential in (proxy_user, proxy_pass):
             credential_error: TcplProxyValidateError | None = (
                 tcpl_validate_proxy_credential(credential)

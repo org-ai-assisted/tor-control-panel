@@ -27,6 +27,8 @@ exithandler() {
 }
 trap exithandler EXIT
 
+## The GUI and Tor must be able to read what is created here.
+umask 0022
 mkdir --parents --verbose -- "${local_torrc_d}"
 cat > "${torrc_temp_file_path}"
 
@@ -43,10 +45,6 @@ if ! validate_output="$(/usr/libexec/tor-control-panel/tcp-validate-torrc "${tor
   printf '%s\n' "$0: ERROR: ${validate_output}"
   exit 1
 fi
-
-## Default permissions may be too restrictive. Before the move, so that Tor never
-## sees a file it cannot read.
-chmod --verbose 644 -- "${torrc_temp_file_path}"
 
 mv -- "${torrc_temp_file_path}" "${torrc_file_path}"
 

@@ -12,6 +12,7 @@ not useful outside of Tor Control Panel itself. Shared Qt code belongs here.
 
 import sys
 import copy
+import functools
 import html
 import threading
 import time
@@ -930,9 +931,14 @@ class TcpTorMonitor(QObject):
     torBootstrapChanged = pyqtSignal(int, str, str)
     torControllerConnectFailed = pyqtSignal()
 
+    ## Internal, brings an event from stem's thread to the thread of this
+    ## object. Arguments: the Controller it came from, the event's arguments.
+    bootstrapEventReceived = pyqtSignal(object, object)
+
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
 
+        self.bootstrapEventReceived.connect(self.handle_bootstrap_event)
         self.file_watcher: QFileSystemWatcher | None = None
         self.tor_is_running: bool | None = None
         self.tor_controller: Controller | None = None
@@ -944,8 +950,7 @@ class TcpTorMonitor(QObject):
         Starts watching Tor's status.
         """
 
-        ## The parent directory tells when Tor's runtime dir is created.
-        self.file_watcher = QFileSystemWatcher([str(tcpl_tor_run_path.parent)])
+        self.file_watcher = QFileSystemWatcher()
         self.file_watcher.directoryChanged.connect(self.tor_run_changed)
 
         self.tor_run_changed(tcpl_tor_run_path_str)
@@ -966,12 +971,13 @@ class TcpTorMonitor(QObject):
 
     def refresh(self) -> None:
         """
-        Reports Tor's current bootstrap status again. Does nothing if Tor's
-        status is not being watched.
+        Reports Tor's current status again. Does nothing if Tor's status is
+        not being watched.
         """
 
         if self.file_watcher is None:
             return
+        self.tor_is_running = None
         self.tor_run_changed(tcpl_tor_run_path_str)
         if self.tor_controller is not None:
             self.query_bootstrap_status(self.tor_controller)
@@ -995,6 +1001,29 @@ class TcpTorMonitor(QObject):
             ):
                 self.emit_bootstrap_event_maybe(current_bootstrap_dict)
 
+    def update_watched_dirs(self) -> None:
+        """
+        Watches Tor's runtime dir. While it is missing, watches its parent
+        directory to notice its creation. Not otherwise, other programs change
+        the parent directory often.
+        """
+
+        if self.file_watcher is None:
+            return
+        parent_path_str: str = str(tcpl_tor_run_path.parent)
+        ## Qt stops watching a directory that is deleted.
+        if tcpl_tor_run_path_str not in self.file_watcher.directories():
+            ## The parent first, so that no creation is missed in between.
+            self.file_watcher.addPath(parent_path_str)
+            if tcpl_tor_run_path.is_dir():
+                self.file_watcher.addPath(tcpl_tor_run_path_str)
+        watched_list: list[str] = self.file_watcher.directories()
+        if (
+            tcpl_tor_run_path_str in watched_list
+            and parent_path_str in watched_list
+        ):
+            self.file_watcher.removePath(parent_path_str)
+
     def tor_run_changed(self, path: str) -> None:
         """
         Callback for when the contents of Tor's runtime dir or of its parent
@@ -1004,21 +1033,16 @@ class TcpTorMonitor(QObject):
         if path not in (tcpl_tor_run_path_str, str(tcpl_tor_run_path.parent)):
             return
 
-        ## Qt stops watching a directory that is deleted.
-        if (
-            self.file_watcher is not None
-            and tcpl_tor_run_path_str not in self.file_watcher.directories()
-            and tcpl_tor_run_path.is_dir()
-        ):
-            self.file_watcher.addPath(tcpl_tor_run_path_str)
+        self.update_watched_dirs()
 
         if not tcpl_tor_pid_path.is_file():
-            if self.tor_is_running is not False:
-                self.tor_is_running = False
-                self.torActiveChanged.emit(False)
+            ## Before the signal, so that no event of this Tor process follows.
             if self.tor_controller is not None:
                 self.tor_controller.close()
                 self.tor_controller = None
+            if self.tor_is_running is not False:
+                self.tor_is_running = False
+                self.torActiveChanged.emit(False)
             return
 
         if self.tor_is_running is not True:
@@ -1061,7 +1085,10 @@ class TcpTorMonitor(QObject):
                 ## string.
                 # pylint: disable=no-member
                 self.tor_controller.add_event_listener(
-                    self.tor_bootstrap_event_handler, EventType.STATUS_CLIENT
+                    functools.partial(
+                        self.tor_bootstrap_event_handler, self.tor_controller
+                    ),
+                    EventType.STATUS_CLIENT,
                 )
 
                 self.query_bootstrap_status(self.tor_controller)
@@ -1078,10 +1105,10 @@ class TcpTorMonitor(QObject):
             self.torControllerConnectFailed.emit()
 
     def tor_bootstrap_event_handler(
-        self, bootstrap_event: StatusEvent
+        self, tor_controller: Controller, bootstrap_event: StatusEvent
     ) -> None:
         """
-        Handles bootstrap events from Tor.
+        Receives bootstrap events from Tor, on a thread of stem.
         """
 
         ## Only care about bootstrap events
@@ -1091,6 +1118,17 @@ class TcpTorMonitor(QObject):
         bootstrap_args: dict[str, str] = bootstrap_event.arguments
         with self.bootstrap_lock:
             self.bootstrap_event_seen = True
+        self.bootstrapEventReceived.emit(tor_controller, bootstrap_args)
+
+    def handle_bootstrap_event(
+        self, tor_controller: Controller, bootstrap_args: dict[str, str]
+    ) -> None:
+        """
+        Reports a bootstrap event, unless its connection was closed since. It
+        is about a stopped Tor process then, or nobody is watching any more.
+        """
+
+        if tor_controller is self.tor_controller:
             self.emit_bootstrap_event_maybe(bootstrap_args)
 
     def emit_bootstrap_event_maybe(

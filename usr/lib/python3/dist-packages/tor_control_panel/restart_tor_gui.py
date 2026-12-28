@@ -149,6 +149,8 @@ class RestartTorDialog(QDialog):
 
         if not is_running:
             self.terminate_timer.stop()
+            ## The message box below still delivers signals.
+            self.tor_monitor.stop_watch()
             tcp_show_message_box(
                 QMessageBox.Icon.Warning,
                 tcp_window_title,

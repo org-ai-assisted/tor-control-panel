@@ -949,10 +949,6 @@ is clicked or when a new log or file is selected.</i>"""
         #    + f"Tag: '{tag_str}'; Summary: '{summary_str}'"
         # )
 
-        ## An event from the previous Tor process may arrive late.
-        if self.tor_status in (TcplTorStatus.STOPPED, TcplTorStatus.DISABLED):
-            return
-
         self.bootstrap_progress.setValue(progress_int)
         self.bootstrap_label.setText(summary_str)
         if self.tor_status != TcplTorStatus.DISABLED_RUNNING:
@@ -1018,9 +1014,8 @@ is clicked or when a new log or file is selected.</i>"""
 
         if self.cleaning_up:
             return
-        self.tor_active_changed(True)
-        ## Tor may have finished connecting already, in which case no further
-        ## bootstrap event follows.
+        ## Tor may have finished connecting or stopped already, in which case
+        ## no further event follows.
         self.tor_monitor.refresh()
 
     def tor_restart_failed(self, error_str: str) -> None:
