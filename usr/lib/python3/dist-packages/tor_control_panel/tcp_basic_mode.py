@@ -134,7 +134,7 @@ class InternetConnectionChecker(QObject):
         network_check_error: str = ""
 
         try:
-            if re.match(
+            if re.search(
                 r"(?:^|\n)[ \t]*nameserver [^\n]+(?:\n|$)",
                 resolv_conf_path.read_text(encoding="utf-8"),
             ):
@@ -247,7 +247,7 @@ class TorLogStream(QObject):
         self.epoll_obj: select.epoll = select.epoll()
 
         # pylint: disable=consider-using-with
-        self.tor_log_process: subprocess.Popen[str] = subprocess.Popen(
+        self.tor_log_process: subprocess.Popen[bytes] = subprocess.Popen(
             [
                 "/usr/bin/tail",
                 "--lines=+0",
@@ -258,7 +258,6 @@ class TorLogStream(QObject):
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            encoding="utf-8",
         )
         assert self.tor_log_process.stdout is not None
         self.tor_log_fileno: int = self.tor_log_process.stdout.fileno()
@@ -270,7 +269,7 @@ class TorLogStream(QObject):
         Core function, launched by thread.
         """
 
-        assert self.tor_log_process.stdout is not None
+        pending: bytes = b""
         while True:
             ready_fds: list[int] = [x[0] for x in self.epoll_obj.poll()]
 
@@ -280,8 +279,18 @@ class TorLogStream(QObject):
                 return
 
             if self.tor_log_fileno in ready_fds:
-                log_line: str = self.tor_log_process.stdout.readline().strip()
-                self.logLineRead.emit(log_line)
+                ## Not readline(): lines left in its buffer do not wake epoll.
+                chunk: bytes = os.read(self.tor_log_fileno, 65536)
+                if chunk == b"":
+                    ## At end of file, epoll reports the pipe as ready forever.
+                    self.tor_log_process.kill()
+                    self.tor_log_process.wait()
+                    return
+                *line_list, pending = (pending + chunk).split(b"\n")
+                for line in line_list:
+                    self.logLineRead.emit(
+                        line.decode("utf-8", errors="replace").strip()
+                    )
 
 
 class ExpanderWidget(QWidget):
