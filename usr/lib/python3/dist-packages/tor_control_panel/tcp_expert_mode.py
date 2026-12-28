@@ -713,12 +713,21 @@ is clicked or when a new log or file is selected.</i>"""
     def cleanup_app(self) -> None:
         """
         Terminates the Tor restart management thread. Called when switching
-        between basic and expert modes.
+        between basic and expert modes, and when the dialog is closed.
         """
 
         if isinstance(self.tor_restarter_thread, QThread):
             self.tor_restarter_thread.quit()
             self.tor_restarter_thread.wait()
+
+    def reject(self) -> None:
+        """
+        Overrides QDialog.reject(). Qt also calls this when the window is
+        closed.
+        """
+
+        self.cleanup_app()
+        super().reject()
 
     def handle_tab_switch(self, index: int) -> None:
         """
