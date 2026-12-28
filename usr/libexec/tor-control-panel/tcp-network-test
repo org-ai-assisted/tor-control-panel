@@ -13,7 +13,8 @@ export LC_ALL=C
 
 true "$0: START"
 
-network_test_url="http://network-test.debian.org"
+network_test_url="http://network-test.debian.org/nm"
+network_test_reply="NetworkManager is online"
 if [ -e /dev/stdin ]; then
   ## Actually reading from /dev/stdin can result in a "Permission denied"
   ## error.
@@ -114,8 +115,14 @@ if [ -n "${proxy_config_str}" ]; then
   fi
 fi
 
-if ! curl.anondist-orig --globoff --silent --max-time 10 --fail \
-  "${curl_extra_arg_list[@]}" -- "${network_test_url}"; then
+if ! actual_reply="$(curl.anondist-orig --globoff --silent --max-time 10 --fail \
+  "${curl_extra_arg_list[@]}" -- "${network_test_url}")"; then
   printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?" >&2
+  exit 1
+fi
+
+## A captive portal answers in place of the server.
+if [ "${actual_reply}" != "${network_test_reply}" ]; then
+  printf '%s\n' "ERROR: Unexpected reply from '${network_test_url}'. Does this network require a login?" >&2
   exit 1
 fi
