@@ -16,6 +16,7 @@ import functools
 import subprocess
 import select
 import copy
+import dataclasses
 from pathlib import Path
 from enum import Enum
 from typing import IO, Any, Callable
@@ -296,6 +297,20 @@ class TorLogStream(QObject):
                     self.logLineRead.emit(
                         line.decode("utf-8", errors="replace").strip()
                     )
+
+    def close(self) -> None:
+        """
+        Stops the log process and frees all resources. Must be called even if
+        run() never was, but not while it is running.
+        """
+
+        self.tor_log_process.kill()
+        self.tor_log_process.wait()
+        self.epoll_obj.close()
+        assert self.tor_log_process.stdout is not None
+        self.tor_log_process.stdout.close()
+        self.term_write_obj.close()
+        os.close(self.term_read_fd)
 
 
 class ExpanderWidget(QWidget):
@@ -707,7 +722,7 @@ system has a working Internet connection, you can skip this step.</p>"""
 
         self.technical_details_label: QLabel = QLabel(
             """\
-<p><code>network-check.debian.org</code> will be pinged to ensure remote
+<p><code>network-test.debian.org</code> will be pinged to ensure remote
 servers can be reached. No sensitive data will be sent in the process."""
         )
         self.technical_details_label.setWordWrap(True)
@@ -1588,7 +1603,7 @@ class ConnectingToTorPage(BasicModePage):
         )
         self.status_label_layout.addWidget(self.connected_label)
         self.status_widget_layout.addLayout(self.status_label_layout)
-        self.status_widget_layout.setStretch(3, 1)
+        self.status_label_layout.setStretch(3, 1)
 
         self.progress_step_bar: TcpProgressStepBar = TcpProgressStepBar(
             [
@@ -1738,16 +1753,18 @@ class ConnectingToTorPage(BasicModePage):
 
     def cleanup(self) -> None:
         """
-        Quits the Tor log stream thread during page removal.
+        Stops watching Tor and its log during page removal.
         """
 
         self.cleaning_up = True
 
+        self.tor_monitor.stop_watch()
         if self.tor_log_thread is not None:
             ## Any byte can be used here, TorLogStream doesn't care what.
             self.tor_log_stream.term_write_obj.write(b".")
             self.tor_log_thread.quit()
             self.tor_log_thread.wait()
+        self.tor_log_stream.close()
         self.tor_restarter_thread.quit()
         self.tor_restarter_thread.wait()
 
@@ -1768,6 +1785,8 @@ class ConnectingToTorPage(BasicModePage):
         Handles a failure to restart Tor.
         """
 
+        if self.cleaning_up:
+            return
         self.connect_state = TorConnectState.DIED_PREPARING
         self.append_log_line(tcp_get_tor_journal_logs(self))
         self.sync_ui_state()
@@ -1820,7 +1839,7 @@ class ConnectingToTorPage(BasicModePage):
 
         if tag_str in (
             "conn_pt",
-            "conn_pt_done",
+            "conn_done_pt",
             "conn_proxy",
             "conn_done_proxy",
             "conn",
@@ -1835,7 +1854,20 @@ class ConnectingToTorPage(BasicModePage):
             "conn_done",
             "handshake",
             "handshake_done",
+            "onehop_create",
+            "requesting_status",
+            "loading_status",
+            "loading_keys",
+            "requesting_descriptors",
+            "loading_descriptors",
             "enough_dirinfo",
+            "ap_conn_pt",
+            "ap_conn_done_pt",
+            "ap_conn_proxy",
+            "ap_conn_done_proxy",
+            "ap_conn",
+            "ap_conn_done",
+            "ap_handshake",
             "ap_handshake_done",
             "circuit_create",
         ):
@@ -2316,13 +2348,13 @@ class BasicModeDialog(QDialog):
         is_connected_to_tor: bool = False
 
         try:
-            tor_controller = Controller.from_socket_file(
+            with Controller.from_socket_file(
                 str(tcpl_tor_control_path)
-            )
-            tor_controller.authenticate(str(tcpl_tor_auth_path))
-            current_bootstrap_dict = tcpl_get_tor_bootstrap_info(
-                tor_controller
-            )
+            ) as tor_controller:
+                tor_controller.authenticate(str(tcpl_tor_auth_path))
+                current_bootstrap_dict = tcpl_get_tor_bootstrap_info(
+                    tor_controller
+                )
             connect_check_page: ConnectCheckTorConnectedPage | ConnectCheckPage
             if (
                 "PROGRESS" in current_bootstrap_dict
@@ -2413,13 +2445,23 @@ class BasicModeDialog(QDialog):
     def show_select_scenario_page(self, restore_tor_conf_info: bool) -> None:
         """
         Creates and displays the scenario selection page. Copies
-        backup_tor_conf_info to tor_conf_info if the restore argument is True.
+        backup_tor_conf_info to tor_conf_info if the restore argument is True,
+        except for the proxy settings, which the user edits on their own page.
         """
 
         global tor_conf_info
 
         if restore_tor_conf_info:
-            tor_conf_info = copy.deepcopy(backup_tor_conf_info)
+            assert tor_conf_info is not None
+            assert backup_tor_conf_info is not None
+            tor_conf_info = dataclasses.replace(
+                copy.deepcopy(backup_tor_conf_info),
+                proxy_type=tor_conf_info.proxy_type,
+                proxy_host=tor_conf_info.proxy_host,
+                proxy_port=tor_conf_info.proxy_port,
+                proxy_username=tor_conf_info.proxy_username,
+                proxy_password=tor_conf_info.proxy_password,
+            )
 
         select_scenario_page: SelectScenarioPage = SelectScenarioPage()
         select_scenario_page.backClicked.connect(self.show_connect_check_page)

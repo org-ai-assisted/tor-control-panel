@@ -14,6 +14,7 @@ from typing import NoReturn
 from types import FrameType
 
 from PyQt6.QtCore import (
+    Qt,
     QTimer,
     QThread,
 )
@@ -62,6 +63,7 @@ class RestartTorDialog(QDialog):
         self.core_layout: QVBoxLayout = QVBoxLayout()
 
         self.bootstrap_label: QLabel = QLabel("Preparing, please wait...")
+        self.bootstrap_label.setTextFormat(Qt.TextFormat.PlainText)
         self.core_layout.addWidget(self.bootstrap_label)
         self.core_layout.addStretch()
 

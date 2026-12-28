@@ -712,10 +712,12 @@ is clicked or when a new log or file is selected.</i>"""
 
     def cleanup_app(self) -> None:
         """
-        Terminates the Tor restart management thread. Called when switching
-        between basic and expert modes, and when the dialog is closed.
+        Stops watching Tor and terminates the Tor restart management thread.
+        Called when switching between basic and expert modes, and when the
+        dialog is closed.
         """
 
+        self.tor_monitor.stop_watch()
         if isinstance(self.tor_restarter_thread, QThread):
             self.tor_restarter_thread.quit()
             self.tor_restarter_thread.wait()
@@ -996,15 +998,23 @@ is clicked or when a new log or file is selected.</i>"""
             self.tor_restarter_thread.wait()
 
         self.tor_restarter = TcpTorRestarter()
-        self.tor_restarter.torStarted.connect(
-            functools.partial(self.tor_active_changed, True)
-        )
+        self.tor_restarter.torStarted.connect(self.tor_restarted)
         self.tor_restarter.torStartFailed.connect(
             functools.partial(tcp_show_tor_restart_error, self)
         )
         self.tor_restarter_thread = tcp_create_thread_for_object(
             self.tor_restarter
         )
+
+    def tor_restarted(self) -> None:
+        """
+        Updates the Tor status when the restart command has finished.
+        """
+
+        self.tor_active_changed(True)
+        ## Tor may have finished connecting already, in which case no further
+        ## bootstrap event follows.
+        self.tor_monitor.refresh()
 
     def configure_tor(self) -> None:
         """
@@ -1239,8 +1249,18 @@ is clicked or when a new log or file is selected.</i>"""
         Opens the Onion Circuits app.
         """
 
-        # pylint: disable=consider-using-with
-        subprocess.Popen(["onioncircuits"])
+        try:
+            # pylint: disable=consider-using-with
+            subprocess.Popen(["onioncircuits"])
+        except OSError as e:
+            tcp_show_message_box(
+                QMessageBox.Icon.Warning,
+                tcp_window_title,
+                f"""\
+<p>ERROR: Could not start Onion Circuits! Details:</p>
+<blockquote><pre>{sanitize_string(str(e))}</pre></blockquote>""",
+                self,
+            )
 
     def send_newnym(self) -> None:
         """
@@ -1299,6 +1319,7 @@ is clicked or when a new log or file is selected.</i>"""
                 check=False,
                 capture_output=True,
                 encoding="utf-8",
+                errors="replace",
             )
             if tor_log_info.returncode != 0:
                 tcp_show_message_box(

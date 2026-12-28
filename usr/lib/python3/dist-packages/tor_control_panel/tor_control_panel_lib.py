@@ -63,7 +63,12 @@ tcpl_priv_executor_map: dict[str, dict[str, list[str]]] = {
         "anon-dns-add": ["/usr/bin/anon-dns", "add"],
         "anon-dns-remove": ["/usr/bin/anon-dns", "remove"],
         "tcp-network-test": [
-            "/usr/libexec/tor-control-panel/tcp-network-test"
+            ## The home directory of this user does not exist. Without this
+            ## option, pkexec would refuse to run.
+            "--keep-cwd",
+            "--user",
+            "clearnet",
+            "/usr/libexec/tor-control-panel/tcp-network-test",
         ],
     },
     ## Maybe if some users want sudo support?
@@ -167,6 +172,35 @@ class TcplProxyValidateError(Enum):
     PROXY_SOCKS5_PASS_WITHOUT_USER = 7
     PROXY_SOCKS5_USER_LEN_BAD = 8
     PROXY_SOCKS5_PASS_LEN_BAD = 9
+    PROXY_AUTH_HASH = 10
+    PROXY_AUTH_LINE_BREAK = 11
+    PROXY_AUTH_LEADING_QUOTE = 12
+    PROXY_AUTH_TRAILING_BACKSLASH = 13
+    PROXY_AUTH_OUTER_WHITESPACE = 14
+    PROXY_HTTP_USER_COLON = 15
+
+
+tcpl_proxy_auth_error_map: dict[TcplProxyValidateError, str] = {
+    TcplProxyValidateError.PROXY_AUTH_HASH: (
+        "The proxy username and password must not contain '#'!"
+    ),
+    TcplProxyValidateError.PROXY_AUTH_LINE_BREAK: (
+        "The proxy username and password must not contain line breaks!"
+    ),
+    TcplProxyValidateError.PROXY_AUTH_LEADING_QUOTE: (
+        "The proxy username and password must not start with '\"'!"
+    ),
+    TcplProxyValidateError.PROXY_AUTH_TRAILING_BACKSLASH: (
+        "The proxy username and password must not end with '\\'!"
+    ),
+    TcplProxyValidateError.PROXY_AUTH_OUTER_WHITESPACE: (
+        "The proxy username and password must not start or end with "
+        + "whitespace!"
+    ),
+    TcplProxyValidateError.PROXY_HTTP_USER_COLON: (
+        "The username of an HTTP proxy must not contain ':'!"
+    ),
+}
 
 
 tcpl_tor_status_map: dict[TcplTorStatus, dict[TcplTorStatusField, str]] = {
@@ -374,6 +408,9 @@ def tcpl_run_privileged_task_async(task_name: str) -> subprocess.Popen[str]:
         stderr=subprocess.PIPE,
         stdin=subprocess.PIPE,
         encoding="utf-8",
+        errors="replace",
+        ## pkexec --keep-cwd passes the working directory on.
+        cwd="/",
     )
 
     return run_proc_obj
@@ -392,6 +429,8 @@ def tcpl_run_privileged_task_sync(
         check=False,
         capture_output=True,
         encoding="utf-8",
+        errors="replace",
+        cwd="/",
         timeout=timeout,
     )
     return completed_process_obj
@@ -544,6 +583,27 @@ def tcpl_normalize_proxy_host(host_str: str) -> str | None:
         return None
 
 
+def tcpl_validate_proxy_credential(
+    credential: str,
+) -> TcplProxyValidateError | None:
+    """
+    Checks if Tor would read a proxy username or password from a torrc file
+    exactly as given. Returns None if so, or the reason if not.
+    """
+
+    if "#" in credential:
+        return TcplProxyValidateError.PROXY_AUTH_HASH
+    if "\n" in credential or "\r" in credential:
+        return TcplProxyValidateError.PROXY_AUTH_LINE_BREAK
+    if credential.startswith('"'):
+        return TcplProxyValidateError.PROXY_AUTH_LEADING_QUOTE
+    if credential.endswith("\\"):
+        return TcplProxyValidateError.PROXY_AUTH_TRAILING_BACKSLASH
+    if credential != credential.strip():
+        return TcplProxyValidateError.PROXY_AUTH_OUTER_WHITESPACE
+    return None
+
+
 ## Config parser, splitting up would make it less readable.
 # pylint: disable=too-many-return-statements, too-many-branches, too-many-statements
 def tcpl_parse_torrc(
@@ -569,7 +629,10 @@ def tcpl_parse_torrc(
         )
 
     comment_re: re.Pattern[str] = re.compile(r"\s*#")
-    torrc_contents: str = torrc_file.read_text(encoding="utf-8")
+    try:
+        torrc_contents: str = torrc_file.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
+        return f"Cannot read Tor configuration '{str(torrc_file)}': {str(e)}"
     for torrc_line in torrc_contents.split("\n"):
         if comment_re.match(torrc_line):
             continue
@@ -722,6 +785,18 @@ def tcpl_parse_torrc(
             tor_conf_info.proxy_password = " ".join(torrc_bit_list[1:])
         else:
             return f"Unrecognized config command '{torrc_bit_list[0]}'!"
+
+    for credential in (
+        tor_conf_info.proxy_username,
+        tor_conf_info.proxy_password,
+    ):
+        if credential is None:
+            continue
+        credential_error: TcplProxyValidateError | None = (
+            tcpl_validate_proxy_credential(credential)
+        )
+        if credential_error is not None:
+            return tcpl_proxy_auth_error_map[credential_error]
 
     tor_conf_info = tcpl_make_tor_conf_info_sane(
         tor_conf_info, proxy_auth_type
@@ -1012,6 +1087,14 @@ def tcpl_validate_proxy_info(
                 return TcplProxyValidateError.PROXY_SOCKS5_USER_LEN_BAD
             if not 1 <= len(proxy_pass) <= 255:
                 return TcplProxyValidateError.PROXY_SOCKS5_PASS_LEN_BAD
+        if proxy_type == tcpl_proxy_type_http_str and ":" in proxy_user:
+            return TcplProxyValidateError.PROXY_HTTP_USER_COLON
+        for credential in (proxy_user, proxy_pass):
+            credential_error: TcplProxyValidateError | None = (
+                tcpl_validate_proxy_credential(credential)
+            )
+            if credential_error is not None:
+                return credential_error
 
     return None
 
