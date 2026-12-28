@@ -1043,6 +1043,10 @@ class TcpTorMonitor(QObject):
 
         tor_controller_connected: bool = False
 
+        if self.tor_controller is not None:
+            self.tor_controller.close()
+            self.tor_controller = None
+
         for _ in range(3):
             try:
                 self.tor_controller = Controller.from_socket_file(

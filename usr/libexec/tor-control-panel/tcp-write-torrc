@@ -44,9 +44,10 @@ if ! validate_output="$(/usr/libexec/tor-control-panel/tcp-validate-torrc "${tor
   exit 1
 fi
 
-mv -- "${torrc_temp_file_path}" "${torrc_file_path}"
+## Default permissions may be too restrictive. Before the move, so that Tor never
+## sees a file it cannot read.
+chmod --verbose 644 -- "${torrc_temp_file_path}"
 
-## Default ownership may be too restrictive.
-chmod --verbose 644 -- "${torrc_file_path}"
+mv -- "${torrc_temp_file_path}" "${torrc_file_path}"
 
 true "$0: END"

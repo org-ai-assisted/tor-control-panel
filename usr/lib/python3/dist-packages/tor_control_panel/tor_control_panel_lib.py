@@ -173,7 +173,7 @@ class TcplProxyValidateError(Enum):
     PROXY_SOCKS5_USER_LEN_BAD = 8
     PROXY_SOCKS5_PASS_LEN_BAD = 9
     PROXY_AUTH_HASH = 10
-    PROXY_AUTH_LINE_BREAK = 11
+    PROXY_AUTH_NOT_PRINTABLE_ASCII = 11
     PROXY_AUTH_LEADING_QUOTE = 12
     PROXY_AUTH_TRAILING_BACKSLASH = 13
     PROXY_AUTH_OUTER_WHITESPACE = 14
@@ -184,8 +184,9 @@ tcpl_proxy_auth_error_map: dict[TcplProxyValidateError, str] = {
     TcplProxyValidateError.PROXY_AUTH_HASH: (
         "The proxy username and password must not contain '#'!"
     ),
-    TcplProxyValidateError.PROXY_AUTH_LINE_BREAK: (
-        "The proxy username and password must not contain line breaks!"
+    TcplProxyValidateError.PROXY_AUTH_NOT_PRINTABLE_ASCII: (
+        "The proxy username and password must contain only printable ASCII "
+        + "characters!"
     ),
     TcplProxyValidateError.PROXY_AUTH_LEADING_QUOTE: (
         "The proxy username and password must not start with '\"'!"
@@ -593,8 +594,9 @@ def tcpl_validate_proxy_credential(
 
     if "#" in credential:
         return TcplProxyValidateError.PROXY_AUTH_HASH
-    if "\n" in credential or "\r" in credential:
-        return TcplProxyValidateError.PROXY_AUTH_LINE_BREAK
+    ## tcp-write-torrc rejects everything else.
+    if not credential.isascii() or not credential.isprintable():
+        return TcplProxyValidateError.PROXY_AUTH_NOT_PRINTABLE_ASCII
     if credential.startswith('"'):
         return TcplProxyValidateError.PROXY_AUTH_LEADING_QUOTE
     if credential.endswith("\\"):
@@ -911,7 +913,11 @@ def tcpl_write_torrc(torrc_contents: str) -> None:
                 f"Torrc file write failed: {stdout_data + stderr_data}"
             )
     finally:
-        write_exec_obj.terminate()
+        try:
+            write_exec_obj.terminate()
+        except PermissionError:
+            ## pkexec runs as root.
+            pass
 
 
 def tcpl_adjust_etc_resolv_conf(bridge_line_list: list[str]) -> str | None:
@@ -1002,7 +1008,8 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
         )
         current_bootstrap_list: list[str] = shlex.split(current_bootstrap_str)
         for _ in range(1):
-            if current_bootstrap_list[0] != "NOTICE":
+            ## Tor uses WARN while it has trouble connecting.
+            if current_bootstrap_list[0] not in ("NOTICE", "WARN"):
                 break
             if current_bootstrap_list[1] != "BOOTSTRAP":
                 break

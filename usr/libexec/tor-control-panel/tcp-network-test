@@ -69,6 +69,11 @@ if [ -n "${proxy_config_str}" ]; then
     printf '%s\n' "ERROR: Invalid proxy type '${proxy_type}' specified!" >&2
     exit 1
   fi
+  ## Other characters would change the meaning of the proxy URL.
+  if ! [[ "${proxy_host}" =~ ^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\])$ ]]; then
+    printf '%s\n' "ERROR: Invalid proxy host '${proxy_host}' specified!" >&2
+    exit 1
+  fi
   if ! [[ "${proxy_port}" =~ ^[1-9][0-9]*$ ]]; then
     printf '%s\n' "ERROR: Proxy port '${proxy_port}' is not a positive non-zero integer!" >&2
     exit 1
@@ -115,7 +120,7 @@ if [ -n "${proxy_config_str}" ]; then
   fi
 fi
 
-if ! actual_reply="$(curl.anondist-orig --globoff --silent --max-time 10 --fail \
+if ! actual_reply="$(curl.anondist-orig --globoff --silent --max-time 10 --max-filesize 4096 --fail \
   "${curl_extra_arg_list[@]}" -- "${network_test_url}")"; then
   printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?" >&2
   exit 1

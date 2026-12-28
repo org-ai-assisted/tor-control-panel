@@ -13,6 +13,8 @@ import signal
 from typing import NoReturn
 from types import FrameType
 
+from guimessages.check_display import exit_if_no_gui  # type: ignore
+
 from PyQt6.QtCore import (
     Qt,
     QTimer,
@@ -104,6 +106,7 @@ class RestartTorDialog(QDialog):
         Closes the app without crashing.
         """
 
+        self.tor_monitor.stop_watch()
         self.tor_restarter_thread.quit()
         self.tor_restarter_thread.wait()
         self.accept()
@@ -115,6 +118,8 @@ class RestartTorDialog(QDialog):
 
         ## The restart thread may still queue a signal while we wait for it.
         self.cleaning_up = True
+        self.terminate_timer.stop()
+        self.tor_monitor.stop_watch()
         self.tor_restarter_thread.quit()
         self.tor_restarter_thread.wait()
         super().reject()
@@ -143,6 +148,7 @@ class RestartTorDialog(QDialog):
         """
 
         if not is_running:
+            self.terminate_timer.stop()
             tcp_show_message_box(
                 QMessageBox.Icon.Warning,
                 tcp_window_title,
@@ -188,6 +194,8 @@ def main() -> NoReturn:
             file=sys.stderr,
         )
         sys.exit(1)
+
+    exit_if_no_gui()
 
     app: QApplication = QApplication(sys.argv)
     app.setDesktopFileName("restart-tor-gui")

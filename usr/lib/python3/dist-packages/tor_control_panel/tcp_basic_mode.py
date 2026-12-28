@@ -300,8 +300,8 @@ class TorLogStream(QObject):
 
     def close(self) -> None:
         """
-        Stops the log process and frees all resources. Must be called even if
-        run() never was, but not while it is running.
+        Stops the log process and frees all resources. Must not be called
+        while run() is running.
         """
 
         self.tor_log_process.kill()
@@ -762,12 +762,29 @@ servers can be reached. No sensitive data will be sent in the process."""
         self.internet_check_obj: InternetConnectionChecker = (
             InternetConnectionChecker()
         )
+        self.cleaning_up: bool = False
         self.internet_check_obj.connectionPresent.connect(
-            self.connectionPresent.emit
+            self.report_connection_present
         )
         self.internet_check_obj.connectionAbsent.connect(
-            self.connectionAbsent.emit
+            self.report_connection_absent
         )
+
+    def report_connection_present(self) -> None:
+        """
+        Passes on that an Internet connection was found.
+        """
+
+        if not self.cleaning_up:
+            self.connectionPresent.emit()
+
+    def report_connection_absent(self, error_str: str) -> None:
+        """
+        Passes on that no Internet connection was found.
+        """
+
+        if not self.cleaning_up:
+            self.connectionAbsent.emit(error_str)
 
     def check_internet_connection(self) -> None:
         """
@@ -790,6 +807,8 @@ servers can be reached. No sensitive data will be sent in the process."""
         Quits the Internet checker thread during page removal.
         """
 
+        ## The thread may still queue a signal while we wait for it.
+        self.cleaning_up = True
         if self.internet_check_thread is not None:
             self.internet_check_thread.quit()
             self.internet_check_thread.wait()
@@ -1740,8 +1759,7 @@ class ConnectingToTorPage(BasicModePage):
             self.tor_controller_connect_failed
         )
 
-        self.tor_log_stream: TorLogStream = TorLogStream()
-        self.tor_log_stream.logLineRead.connect(self.append_log_line)
+        self.tor_log_stream: TorLogStream | None = None
         self.tor_log_thread: QThread | None = None
 
         self.tor_restarter: TcpTorRestarter = TcpTorRestarter()
@@ -1758,13 +1776,15 @@ class ConnectingToTorPage(BasicModePage):
 
         self.cleaning_up = True
 
+        self.track_timer.stop()
         self.tor_monitor.stop_watch()
-        if self.tor_log_thread is not None:
+        if self.tor_log_stream is not None:
+            assert self.tor_log_thread is not None
             ## Any byte can be used here, TorLogStream doesn't care what.
             self.tor_log_stream.term_write_obj.write(b".")
             self.tor_log_thread.quit()
             self.tor_log_thread.wait()
-        self.tor_log_stream.close()
+            self.tor_log_stream.close()
         self.tor_restarter_thread.quit()
         self.tor_restarter_thread.wait()
 
@@ -1775,6 +1795,10 @@ class ConnectingToTorPage(BasicModePage):
 
         if not self.cleaning_up:
             self.tor_monitor.start_watch()
+            ## Not earlier: the restart replaces the log file, so this would
+            ## show the log of the previous Tor process.
+            self.tor_log_stream = TorLogStream()
+            self.tor_log_stream.logLineRead.connect(self.append_log_line)
             self.tor_log_thread = tcp_create_thread_for_object(
                 self.tor_log_stream
             )
@@ -2205,6 +2229,7 @@ different bridges, or continue waiting to see what happens.</p>"""
             self.tor_blocked_label.setText(
                 self.get_blocked_text(TorBlockedState.NO)
             )
+            self.configure_bridges_button.setVisible(True)
             ## FIXME: We really should have a button somewhere in here for
             ## resetting Tor state so that it uses a different relay. One
             ## should not need to use a bridge to work around this.
@@ -2523,17 +2548,27 @@ class BasicModeDialog(QDialog):
         Disables Tor and restarts it.
         """
 
+        global tor_conf_info
         global backup_tor_conf_info
 
         assert tor_conf_info is not None
-        tor_conf_info.network_enabled = False
+        new_tor_conf_info: TcplTorConfInfo = dataclasses.replace(
+            tor_conf_info, network_enabled=False
+        )
         try:
-            torrc_contents: str = tcpl_gen_torrc_contents(tor_conf_info)
+            torrc_contents: str = tcpl_gen_torrc_contents(new_tor_conf_info)
             tcpl_write_torrc(torrc_contents)
-            backup_tor_conf_info = copy.deepcopy(tor_conf_info)
         except Exception as e:
             tcp_show_torrc_write_error(self, e)
             return
+
+        tor_conf_info = new_tor_conf_info
+        backup_tor_conf_info = copy.deepcopy(tor_conf_info)
+
+        ## Without network, no bridge needs clearnet DNS.
+        dns_adjust_result: str | None = tcpl_adjust_etc_resolv_conf([])
+        if isinstance(dns_adjust_result, str):
+            tcp_show_dns_adjust_error(self, dns_adjust_result)
 
         self.disable_tor_restarter.run()
 

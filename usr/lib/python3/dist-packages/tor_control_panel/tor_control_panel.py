@@ -149,6 +149,7 @@ class AppInitManager(QObject):
         self.should_show_splash = False
 
         self.checker_thread.quit()
+        self.checker_thread.wait()
 
     def start_main_ui(self) -> None:
         """

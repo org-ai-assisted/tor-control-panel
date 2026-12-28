@@ -699,6 +699,7 @@ is clicked or when a new log or file is selected.</i>"""
         self.tor_status: TcplTorStatus = TcplTorStatus.UNKNOWN
         self.sync_status_info()
 
+        self.cleaning_up: bool = False
         self.tor_monitor: TcpTorMonitor = TcpTorMonitor()
         self.tor_monitor.torActiveChanged.connect(self.tor_active_changed)
         self.tor_monitor.torBootstrapChanged.connect(
@@ -717,6 +718,8 @@ is clicked or when a new log or file is selected.</i>"""
         dialog is closed.
         """
 
+        ## The restart thread may still queue a signal while we wait for it.
+        self.cleaning_up = True
         self.tor_monitor.stop_watch()
         if isinstance(self.tor_restarter_thread, QThread):
             self.tor_restarter_thread.quit()
@@ -946,6 +949,10 @@ is clicked or when a new log or file is selected.</i>"""
         #    + f"Tag: '{tag_str}'; Summary: '{summary_str}'"
         # )
 
+        ## An event from the previous Tor process may arrive late.
+        if self.tor_status in (TcplTorStatus.STOPPED, TcplTorStatus.DISABLED):
+            return
+
         self.bootstrap_progress.setValue(progress_int)
         self.bootstrap_label.setText(summary_str)
         if self.tor_status != TcplTorStatus.DISABLED_RUNNING:
@@ -999,9 +1006,7 @@ is clicked or when a new log or file is selected.</i>"""
 
         self.tor_restarter = TcpTorRestarter()
         self.tor_restarter.torStarted.connect(self.tor_restarted)
-        self.tor_restarter.torStartFailed.connect(
-            functools.partial(tcp_show_tor_restart_error, self)
-        )
+        self.tor_restarter.torStartFailed.connect(self.tor_restart_failed)
         self.tor_restarter_thread = tcp_create_thread_for_object(
             self.tor_restarter
         )
@@ -1011,10 +1016,20 @@ is clicked or when a new log or file is selected.</i>"""
         Updates the Tor status when the restart command has finished.
         """
 
+        if self.cleaning_up:
+            return
         self.tor_active_changed(True)
         ## Tor may have finished connecting already, in which case no further
         ## bootstrap event follows.
         self.tor_monitor.refresh()
+
+    def tor_restart_failed(self, error_str: str) -> None:
+        """
+        Warns the user that Tor could not be restarted.
+        """
+
+        if not self.cleaning_up:
+            tcp_show_tor_restart_error(self, error_str)
 
     def configure_tor(self) -> None:
         """
@@ -1091,6 +1106,9 @@ is clicked or when a new log or file is selected.</i>"""
             tcpl_bridge_lines_remove_prefix(
                 self.tor_conf_info.bridge_line_list
             )
+            ## Without network, no bridge needs clearnet DNS.
+            if self.tor_conf_info.network_enabled is not False
+            else []
         )
         if isinstance(dns_adjust_result, str):
             tcp_show_dns_adjust_error(self, dns_adjust_result)
