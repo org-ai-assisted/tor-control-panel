@@ -714,7 +714,9 @@ def tcpl_parse_torrc(
             tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
         elif torrc_bit_list[0] == "Bridge":
             ## The address is mandatory, the transport before it is not.
-            bridge_arg_list: list[str] = torrc_line.split()[1:]
+            bridge_arg_list: list[str] = tcpl_split_bridge_line(
+                torrc_line
+            )[1:]
             if len(bridge_arg_list) < 1 or (
                 len(bridge_arg_list) == 1
                 and bridge_arg_list[0] in tcpl_bridge_transport_dict
@@ -1056,6 +1058,14 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
     return out_dict
 
 
+def tcpl_split_bridge_line(bridge_line: str) -> list[str]:
+    """
+    Splits a bridge line like Tor does, only at spaces and tabs.
+    """
+
+    return re.findall(r"[^ \t]+", bridge_line)
+
+
 def tcpl_bridge_address_ok(address: str) -> bool:
     """
     Tor accepts only an IP address here, with or without a port, and does not
@@ -1097,7 +1107,7 @@ def tcpl_validate_bridge_lines(bridge_line_list: list[str]) -> str | None:
                 f"Bridge line '{bridge_line}' specifies an unknown bridge "
                 + "type!"
             )
-        bridge_arg_list: list[str] = bridge_line.split()
+        bridge_arg_list: list[str] = tcpl_split_bridge_line(bridge_line)
         if len(bridge_arg_list) < 2:
             return f"Bridge line '{bridge_line}' does not contain an address!"
         if not tcpl_bridge_address_ok(bridge_arg_list[1]):

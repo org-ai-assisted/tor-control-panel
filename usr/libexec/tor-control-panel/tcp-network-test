@@ -94,6 +94,11 @@ if [ -n "${proxy_config_str}" ]; then
     printf '%s\n' "ERROR: Proxy port is out of range!" >&2
     exit 1
   fi
+  ## curl ignores a proxy URL with control characters and connects directly.
+  if [[ "${proxy_user}${proxy_pass}" = *[![:print:]]* ]]; then
+    printf '%s\n' 'ERROR: Proxy user or password contains a non-printable character!' >&2
+    exit 1
+  fi
   if [ "${proxy_type}" = 'http' ] && [[ "${proxy_user}" = *:* ]]; then
     printf '%s\n' 'ERROR: http proxy user contains a colon!' >&2
     exit 1
