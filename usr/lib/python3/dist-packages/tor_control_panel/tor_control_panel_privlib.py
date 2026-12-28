@@ -981,6 +981,10 @@ class TcpTorMonitor(QObject):
         self.tor_run_changed(tcpl_tor_run_path_str)
         if self.tor_controller is not None:
             self.query_bootstrap_status(self.tor_controller)
+            ## It may have been the connection to the previous Tor process,
+            ## which only the query found to be closed.
+            if not self.tor_controller.is_alive():
+                self.try_connect_to_tor()
 
     def query_bootstrap_status(self, tor_controller: Controller) -> None:
         """
