@@ -69,6 +69,7 @@ from .tor_control_panel_lib import (
     tcpl_get_tor_bootstrap_info,
     tcpl_proxy_type_list,
     tcpl_default_port_for_protocol,
+    tcpl_normalize_proxy_host,
     tcpl_validate_proxy_info,
     tcpl_proxy_type_none_str,
     tcpl_proxy_type_http_str,
@@ -831,7 +832,7 @@ def tcp_validate_and_extract_proxy_config(
 
     return (
         proxy_type,
-        proxy_host,
+        tcpl_normalize_proxy_host(proxy_host),
         proxy_port_int,
         None if proxy_user == "" else proxy_user,
         None if proxy_pass == "" else proxy_pass,

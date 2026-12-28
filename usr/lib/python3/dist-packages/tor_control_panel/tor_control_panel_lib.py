@@ -304,9 +304,7 @@ tcpl_torrc_header: str = """\
 ## what TLDs are valid at any given time. We MUST NOT try to work around this
 ## problem by doing DNS lookups as that could leak behavioral and configuration
 ## data over clearnet.
-tcpl_hostname_validate_re: re.Pattern[str] = re.compile(
-    r"[-a-zA-Z0-9.\[\]:]*\Z"
-)
+tcpl_hostname_validate_re: re.Pattern[str] = re.compile(r"[-a-zA-Z0-9.]+\Z")
 
 
 def tcpl_write_all(str_file: IO[str], str_data: str) -> bool:
@@ -527,12 +525,17 @@ def tcpl_default_port_for_protocol(protocol: str) -> int:
     raise ValueError(f"Unrecognized protocol '{protocol}'!")
 
 
-def tcpl_bracket_ipv6(host_str: str) -> str | None:
+def tcpl_normalize_proxy_host(host_str: str) -> str | None:
     """
-    Returns an IPv6 address in brackets, or None if the host is not an IPv6
-    address.
+    Returns the host in the form Tor and curl need, with an IPv6 address in
+    brackets, or None if the host is invalid.
     """
 
+    if tcpl_hostname_validate_re.match(host_str):
+        return host_str
+    if "%" in host_str:
+        ## Tor does not support IPv6 zones here.
+        return None
     if host_str.startswith("[") and host_str.endswith("]"):
         host_str = host_str[1:-1]
     try:
@@ -654,24 +657,19 @@ def tcpl_parse_torrc(
             )
             host_str: str = torrc_bit_list[1]
             ## Tor reads a bare IPv6 address as a host without a port.
-            ipv6_str: str | None = tcpl_bracket_ipv6(host_str)
-            if ipv6_str is None and ":" in host_str:
+            tor_conf_info.proxy_host = tcpl_normalize_proxy_host(host_str)
+            if tor_conf_info.proxy_host is None and ":" in host_str:
                 host_str, _, port_str = host_str.rpartition(":")
                 if not re.fullmatch(r"[0-9]{1,5}", port_str):
                     return f"Invalid proxy port '{port_str}'!"
                 tor_conf_info.proxy_port = int(port_str)
-                ipv6_str = tcpl_bracket_ipv6(host_str)
+                tor_conf_info.proxy_host = tcpl_normalize_proxy_host(host_str)
             if not 1 <= tor_conf_info.proxy_port <= 65535:
                 return (
                     f"Proxy port '{tor_conf_info.proxy_port}' is out of range!"
                 )
-            if ipv6_str is not None:
-                host_str = ipv6_str
-            if not tcpl_hostname_validate_re.match(host_str) or (
-                ipv6_str is None and re.search(r"[\[\]:]|\A\Z", host_str)
-            ):
+            if tor_conf_info.proxy_host is None:
                 return f"Invalid hostname '{host_str}' detected for proxy!"
-            tor_conf_info.proxy_host = host_str
         elif torrc_bit_list[0] == "HTTPSProxyAuthenticator":
             if not len(torrc_bit_list) > 1:
                 return (
@@ -769,15 +767,11 @@ ClientTransportPlugin {bridge_type} {tcpl_bridge_transport_dict[bridge_type]}
 """
         bridge_block += f"{bridge_line}\n"
     torrc_contents += f"{client_transport_block}{bridge_block}"
-    proxy_host: str | None = tor_conf_info.proxy_host
-    if proxy_host is not None:
-        ## Without brackets, Tor can read the port as part of the address.
-        proxy_host = tcpl_bracket_ipv6(proxy_host) or proxy_host
     if tor_conf_info.proxy_type == tcpl_proxy_type_http_str:
-        assert proxy_host is not None
+        assert tor_conf_info.proxy_host is not None
         assert tor_conf_info.proxy_port is not None
         torrc_contents += f"""\
-HTTPSProxy {proxy_host}:{str(tor_conf_info.proxy_port)}
+HTTPSProxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
         if (
             tor_conf_info.proxy_username is not None
@@ -791,16 +785,16 @@ if tor_conf_info.proxy_password is not None
 else ""}
 """
     elif tor_conf_info.proxy_type == tcpl_proxy_type_socks4_str:
-        assert proxy_host is not None
+        assert tor_conf_info.proxy_host is not None
         assert tor_conf_info.proxy_port is not None
         torrc_contents += f"""\
-Socks4Proxy {proxy_host}:{str(tor_conf_info.proxy_port)}
+Socks4Proxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
     elif tor_conf_info.proxy_type == tcpl_proxy_type_socks5_str:
-        assert proxy_host is not None
+        assert tor_conf_info.proxy_host is not None
         assert tor_conf_info.proxy_port is not None
         torrc_contents += f"""\
-Socks5Proxy {proxy_host}:{str(tor_conf_info.proxy_port)}
+Socks5Proxy {tor_conf_info.proxy_host}:{str(tor_conf_info.proxy_port)}
 """
         if (
             tor_conf_info.proxy_username is not None
@@ -993,7 +987,7 @@ def tcpl_validate_proxy_info(
 
     if proxy_host == "":
         return TcplProxyValidateError.PROXY_MISSING_HOST
-    if not tcpl_hostname_validate_re.match(proxy_host):
+    if tcpl_normalize_proxy_host(proxy_host) is None:
         return TcplProxyValidateError.PROXY_INVALID_HOST
 
     ## An empty port is valid, since the caller will fall back to the default
