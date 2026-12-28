@@ -555,7 +555,27 @@ def tcpl_make_tor_conf_info_sane(
         ):
             return f"{tcpl_proxy_type_socks5_str} password too long!"
 
+    if (
+        proxy_auth_type == tcpl_proxy_type_http_str
+        and tor_conf_info.proxy_username is not None
+        and tor_conf_info.proxy_password is not None
+        and not tcpl_http_auth_len_ok(
+            tor_conf_info.proxy_username, tor_conf_info.proxy_password
+        )
+    ):
+        return tcpl_proxy_auth_error_map[
+            TcplProxyValidateError.PROXY_HTTP_AUTH_LEN_BAD
+        ]
+
     return out_tor_conf_info
+
+
+def tcpl_http_auth_len_ok(proxy_user: str, proxy_pass: str) -> bool:
+    """
+    Tor rejects 512 or more characters, including the ':' in between.
+    """
+
+    return len(proxy_user) + 1 + len(proxy_pass) < 512
 
 
 def tcpl_default_port_for_protocol(protocol: str) -> int:
@@ -716,8 +736,10 @@ def tcpl_parse_torrc(
                 tor_conf_info.proxy_type = tcpl_proxy_type_socks4_str
                 ## Suppresses any kind of proxy authentication setting
                 ## being specified since SOCKS4 does not support
-                ## authentication.
-                proxy_auth_type = tcpl_proxy_type_socks4_str
+                ## authentication. One that was already specified is a
+                ## mismatch, which is rejected below.
+                if proxy_auth_type is None:
+                    proxy_auth_type = tcpl_proxy_type_socks4_str
             elif torrc_bit_list[0] == "Socks5Proxy":
                 tor_conf_info.proxy_type = tcpl_proxy_type_socks5_str
             assert tor_conf_info.proxy_type is not None
@@ -1101,8 +1123,7 @@ def tcpl_validate_proxy_info(
         if proxy_type == tcpl_proxy_type_http_str:
             if ":" in proxy_user:
                 return TcplProxyValidateError.PROXY_HTTP_USER_COLON
-            ## Tor rejects 512 or more characters, including the ':' between.
-            if len(proxy_user) + 1 + len(proxy_pass) >= 512:
+            if not tcpl_http_auth_len_ok(proxy_user, proxy_pass):
                 return TcplProxyValidateError.PROXY_HTTP_AUTH_LEN_BAD
         for credential in (proxy_user, proxy_pass):
             credential_error: TcplProxyValidateError | None = (

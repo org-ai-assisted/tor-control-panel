@@ -172,6 +172,9 @@ class RestartTorDialog(QDialog):
 
         if progress_int == 100:
             self.terminate_timer.start()
+        else:
+            ## A failed connection may have started it.
+            self.terminate_timer.stop()
 
     def tor_controller_connect_failed(self) -> None:
         """

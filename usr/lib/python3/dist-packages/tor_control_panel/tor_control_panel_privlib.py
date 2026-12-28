@@ -17,6 +17,7 @@ import html
 import threading
 import time
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from enum import Enum
 from typing import Any
@@ -914,6 +915,18 @@ def tcp_show_message_box(
     disp_box.exec()
 
 
+def tcp_path_check(check: Callable[[], bool]) -> bool:
+    """
+    Runs a check such as Path.is_file. A path that may not be accessed counts
+    as missing, pathlib raises PermissionError then.
+    """
+
+    try:
+        return check()
+    except OSError:
+        return False
+
+
 class TcpTorMonitor(QObject):
     """
     Watches for changes to Tor's status and reports on them as they arrive.
@@ -982,9 +995,8 @@ class TcpTorMonitor(QObject):
         if self.tor_controller is not None:
             self.query_bootstrap_status(self.tor_controller)
             ## It may have been the connection to the previous Tor process,
-            ## which only the query found to be closed.
-            if not self.tor_controller.is_alive():
-                self.try_connect_to_tor()
+            ## which only the query found to be closed. Reconnects then.
+            self.tor_run_changed(tcpl_tor_run_path_str)
 
     def query_bootstrap_status(self, tor_controller: Controller) -> None:
         """
@@ -1019,7 +1031,7 @@ class TcpTorMonitor(QObject):
         if tcpl_tor_run_path_str not in self.file_watcher.directories():
             ## The parent first, so that no creation is missed in between.
             self.file_watcher.addPath(parent_path_str)
-            if tcpl_tor_run_path.is_dir():
+            if tcp_path_check(tcpl_tor_run_path.is_dir):
                 self.file_watcher.addPath(tcpl_tor_run_path_str)
         watched_list: list[str] = self.file_watcher.directories()
         if (
@@ -1039,7 +1051,7 @@ class TcpTorMonitor(QObject):
 
         self.update_watched_dirs()
 
-        if not tcpl_tor_pid_path.is_file():
+        if not tcp_path_check(tcpl_tor_pid_path.is_file):
             ## Before the signal, so that no event of this Tor process follows.
             if self.tor_controller is not None:
                 self.tor_controller.close()
@@ -1054,8 +1066,8 @@ class TcpTorMonitor(QObject):
             self.torActiveChanged.emit(True)
 
         if (
-            tcpl_tor_control_path.is_socket()
-            and tcpl_tor_auth_path.is_file()
+            tcp_path_check(tcpl_tor_control_path.is_socket)
+            and tcp_path_check(tcpl_tor_auth_path.is_file)
             and (
                 self.tor_controller is None
                 or not self.tor_controller.is_alive()
@@ -1096,6 +1108,8 @@ class TcpTorMonitor(QObject):
                 )
 
                 self.query_bootstrap_status(self.tor_controller)
+                if not self.tor_controller.is_alive():
+                    raise ConnectionError("Tor closed the connection")
 
                 tor_controller_connected = True
                 break

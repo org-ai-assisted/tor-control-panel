@@ -30,6 +30,8 @@ trap exithandler EXIT
 ## The GUI and Tor must be able to read what is created here.
 umask 0022
 mkdir --parents --verbose -- "${local_torrc_d}"
+## A leftover file would keep its permissions.
+safe-rm --force -- "${torrc_temp_file_path}"
 cat > "${torrc_temp_file_path}"
 
 if ! [ -s "${torrc_temp_file_path}" ]; then
