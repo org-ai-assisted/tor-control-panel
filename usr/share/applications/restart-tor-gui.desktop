@@ -1,13 +1,15 @@
-## Copyright (C) 2018 - 2025 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## Copyright (C) 2018 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
 ## See the file COPYING for copying conditions.
 
 [Desktop Entry]
+Categories=System;
 Type=Application
-Terminal=false
-Exec=/usr/bin/restart-tor-gui
-Name=Restart Tor GUI
-GenericName=Restart Tor GUI
 Comment=Graphical tool for restarting Tor
-Categories=System
-Icon=/usr/share/icons/icon-pack-dist/restart.ico
+Exec=/usr/bin/restart-tor-gui
+Terminal=false
+GenericName=Restart Tor
+Icon=system-restart-symbolic
 Keywords=system;tor;
+Name=Restart Tor
+## Because we need a wrapper to start it.
+X-KDE-StartupNotify=false

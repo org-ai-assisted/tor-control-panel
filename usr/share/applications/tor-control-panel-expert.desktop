@@ -1,0 +1,15 @@
+## Copyright (C) 2018 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+[Desktop Entry]
+Categories=System;
+Type=Application
+Comment=Configure and monitor Tor
+Exec=/usr/bin/tor-control-panel --expert
+Terminal=false
+GenericName=Configure Tor
+Icon=tor-control-panel
+Keywords=system;Whonix;setup;connection;Tor;Anon;
+Name=Tor Control Panel (Expert)
+## Because we need a wrapper to start it.
+X-KDE-StartupNotify=false

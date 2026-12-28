@@ -1,0 +1,151 @@
+#!/bin/bash
+
+## Copyright (C) 2026 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+set -o errexit
+set -o nounset
+set -o errtrace
+set -o pipefail
+shopt -s inherit_errexit
+shopt -s shift_verbose
+export LC_ALL=C
+
+true "$0: START"
+
+network_test_url="http://network-test.debian.org/nm"
+network_test_reply="NetworkManager is online"
+
+## In a proxy URL, a user name can contain a colon.
+percent_encode() {
+  local hex
+  hex="$(printf '%s' "$1" | od --address-radix=n --format=x1 --output-duplicates | tr --delete '\n')"
+  printf '%s' "${hex// /%}"
+}
+
+if [ -e /dev/stdin ]; then
+  ## Actually reading from /dev/stdin can result in a "Permission denied"
+  ## error.
+  proxy_config_str="$(cat)"
+else
+  proxy_config_str=""
+fi
+curl_config=""
+
+if [ -n "${proxy_config_str}" ]; then
+  proxy_type=""
+  proxy_host=""
+  proxy_port=""
+  proxy_user=""
+  proxy_pass=""
+  while IFS= read -r proxy_config_line || [ -n "${proxy_config_line}" ]; do
+    case "${proxy_config_line}" in
+      PROXY_TYPE=*)
+        proxy_type="${proxy_config_line#*=}"
+        ;;
+      PROXY_HOST=*)
+        proxy_host="${proxy_config_line#*=}"
+        ;;
+      PROXY_PORT=*)
+        proxy_port="${proxy_config_line#*=}"
+        ;;
+      PROXY_USER=*)
+        proxy_user="${proxy_config_line#*=}"
+        ;;
+      PROXY_PASS=*)
+        proxy_pass="${proxy_config_line#*=}"
+        ;;
+      *)
+        printf '%s\n' "ERROR: Unrecognized proxy config line '${proxy_config_line}'!" >&2
+        exit 1
+        ;;
+    esac
+  done <<< "${proxy_config_str}"
+  if [ -z "${proxy_type}" ]; then
+    printf '%s\n' "ERROR: No proxy type provided in proxy config info!" >&2
+    exit 1
+  fi
+  if [ -z "${proxy_host}" ]; then
+    printf '%s\n' "ERROR: No proxy host provided in proxy config info!" >&2
+    exit 1
+  fi
+  if [ -z "${proxy_port}" ]; then
+    printf '%s\n' "ERROR: No proxy port provided in proxy config info!" >&2
+    exit 1
+  fi
+  if ! [[ "${proxy_type}" =~ ^(http|socks4|socks5)$ ]]; then
+    printf '%s\n' "ERROR: Invalid proxy type '${proxy_type}' specified!" >&2
+    exit 1
+  fi
+  ## Other characters would change the meaning of the proxy URL.
+  if ! [[ "${proxy_host}" =~ ^([a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\])$ ]]; then
+    printf '%s\n' "ERROR: Invalid proxy host '${proxy_host}' specified!" >&2
+    exit 1
+  fi
+  if ! [[ "${proxy_port}" =~ ^[1-9][0-9]*$ ]]; then
+    printf '%s\n' "ERROR: Proxy port '${proxy_port}' is not a positive non-zero integer!" >&2
+    exit 1
+  fi
+  if [ "${#proxy_port}" -gt 5 ]; then
+    printf '%s\n' "ERROR: Proxy port is out of range!" >&2
+    exit 1
+  fi
+  if [ "${proxy_port}" -gt 65535 ]; then
+    printf '%s\n' "ERROR: Proxy port is out of range!" >&2
+    exit 1
+  fi
+  ## curl ignores a proxy URL with control characters and connects directly.
+  if [[ "${proxy_user}${proxy_pass}" = *[![:print:]]* ]]; then
+    printf '%s\n' 'ERROR: Proxy user or password contains a non-printable character!' >&2
+    exit 1
+  fi
+  if [ "${proxy_type}" = 'http' ] && [[ "${proxy_user}" = *:* ]]; then
+    printf '%s\n' 'ERROR: http proxy user contains a colon!' >&2
+    exit 1
+  fi
+  if [ "${proxy_type}" = 'socks5' ]; then
+    if [ -n "${proxy_user}" ] && [ -z "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks5 proxy user without proxy pass!" >&2
+      exit 1
+    elif [ -z "${proxy_user}" ] && [ -n "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks5 proxy pass without proxy user!" >&2
+      exit 1
+    fi
+  elif [ "${proxy_type}" = 'socks4' ]; then
+    if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+      printf '%s\n' "ERROR: socks4 proxy does not support authentication!" >&2
+      exit 1
+    fi
+  fi
+
+  case "${proxy_type}" in
+    http)
+      proxy_url="http://"
+      ;;
+    socks5)
+      proxy_url="socks5h://"
+      ;;
+    socks4)
+      proxy_url="socks4a://"
+      ;;
+  esac
+  if [ -n "${proxy_user}" ] || [ -n "${proxy_pass}" ]; then
+    proxy_url+="$(percent_encode "${proxy_user}"):$(percent_encode "${proxy_pass}")@"
+  fi
+  proxy_url+="${proxy_host}:${proxy_port}"
+  curl_config="proxy = \"${proxy_url}\""
+fi
+
+## The proxy is given on stdin, other users could see a password in the
+## arguments.
+if ! actual_reply="$(curl.anondist-orig --globoff --silent --max-time 10 --max-filesize 4096 --fail \
+  --config - -- "${network_test_url}" <<< "${curl_config}")"; then
+  printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?" >&2
+  exit 1
+fi
+
+## A captive portal answers in place of the server.
+if [ "${actual_reply}" != "${network_test_reply}" ]; then
+  printf '%s\n' "ERROR: Unexpected reply from '${network_test_url}'. Does this network require a login?" >&2
+  exit 1
+fi

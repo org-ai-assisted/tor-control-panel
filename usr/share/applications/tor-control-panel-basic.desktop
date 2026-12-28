@@ -1,0 +1,15 @@
+## Copyright (C) 2012 - 2026 ENCRYPTED SUPPORT LLC <adrelanos@whonix.org>
+## See the file COPYING for copying conditions.
+
+[Desktop Entry]
+Categories=System;
+Type=Application
+Comment=Configure Tor with an interactive wizard
+Exec=/usr/bin/tor-control-panel --basic
+Terminal=false
+GenericName=Configure Tor
+Icon=tor-control-panel
+Keywords=system;Whonix;setup;connection;Tor;Anon;
+Name=Tor Control Panel (Basic)
+## Because we need a wrapper to start it.
+X-KDE-StartupNotify=false
