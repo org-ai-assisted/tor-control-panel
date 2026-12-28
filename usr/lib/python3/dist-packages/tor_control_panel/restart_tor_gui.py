@@ -104,6 +104,13 @@ class RestartTorDialog(QDialog):
         self.tor_restarter_thread.wait()
         self.accept()
 
+    def reject(self) -> None:
+        """
+        Overrides QDialog.reject(), which Escape and closing the window call.
+        """
+
+        self.safe_terminate()
+
     def tor_started(self) -> None:
         """
         Begins monitoring Tor once it finishes startup.
