@@ -722,7 +722,14 @@ def tcpl_parse_torrc(
                 and bridge_arg_list[0] in tcpl_bridge_transport_dict
             ):
                 return "Insufficient arguments for Bridge line!"
-            if not any(map(tcpl_bridge_address_ok, bridge_arg_list[:2])):
+            ## Tor reads the first argument as a transport only if it is an
+            ## identifier, otherwise as the address.
+            has_transport: bool = (
+                len(bridge_arg_list) > 1
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", bridge_arg_list[0])
+                is not None
+            )
+            if not tcpl_bridge_address_ok(bridge_arg_list[int(has_transport)]):
                 return f"Invalid address in bridge line '{torrc_line}'!"
             tor_conf_info.bridge_line_list.append(torrc_line)
         elif torrc_bit_list[0] in ("HTTPSProxy", "Socks4Proxy", "Socks5Proxy"):

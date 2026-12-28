@@ -38,7 +38,7 @@ if [ -n "${proxy_config_str}" ]; then
   proxy_port=""
   proxy_user=""
   proxy_pass=""
-  while read -r proxy_config_line || [ -n "${proxy_config_line}" ]; do
+  while IFS= read -r proxy_config_line || [ -n "${proxy_config_line}" ]; do
     case "${proxy_config_line}" in
       PROXY_TYPE=*)
         proxy_type="${proxy_config_line#*=}"
