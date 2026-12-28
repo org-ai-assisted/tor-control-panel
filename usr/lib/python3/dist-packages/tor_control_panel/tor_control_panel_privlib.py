@@ -995,18 +995,22 @@ class TcpTorMonitor(QObject):
                     str(tcpl_tor_control_path)
                 )
                 self.tor_controller.authenticate(str(tcpl_tor_auth_path))
-                current_bootstrap_dict: dict[str, str] = (
-                    tcpl_get_tor_bootstrap_info(self.tor_controller)
-                )
-                if len(current_bootstrap_dict) != 0:
-                    self.emit_bootstrap_event_maybe(current_bootstrap_dict)
 
+                ## Must precede the query below, otherwise an event that arrives
+                ## between the two is lost.
+                ##
                 ## stem somehow dynamically creates EventType.STATUS_CLIENT from a
                 ## string.
                 # pylint: disable=no-member
                 self.tor_controller.add_event_listener(
                     self.tor_bootstrap_event_handler, EventType.STATUS_CLIENT
                 )
+
+                current_bootstrap_dict: dict[str, str] = (
+                    tcpl_get_tor_bootstrap_info(self.tor_controller)
+                )
+                if len(current_bootstrap_dict) != 0:
+                    self.emit_bootstrap_event_maybe(current_bootstrap_dict)
 
                 tor_controller_connected = True
                 break
