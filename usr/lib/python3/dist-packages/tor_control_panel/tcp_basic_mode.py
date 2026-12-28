@@ -135,8 +135,9 @@ class InternetConnectionChecker(QObject):
 
         try:
             if re.search(
-                r"(?:^|\n)[ \t]*nameserver [^\n]+(?:\n|$)",
+                r"^nameserver[ \t]+[^\s#;]",
                 resolv_conf_path.read_text(encoding="utf-8"),
+                re.MULTILINE,
             ):
                 clearnet_dns_already_enabled = True
         except Exception:
