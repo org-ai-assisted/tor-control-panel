@@ -607,8 +607,12 @@ def tcpl_parse_torrc(
                 )
             tor_conf_info.bridge_type_set.add(torrc_bit_list[1])
         elif torrc_bit_list[0] == "Bridge":
-            ## 'Bridge', transport, and address are all mandatory.
-            if len([x for x in torrc_bit_list if x.strip() != ""]) < 3:
+            ## The address is mandatory, the transport before it is not.
+            bridge_arg_list: list[str] = torrc_line.split()[1:]
+            if len(bridge_arg_list) < 1 or (
+                len(bridge_arg_list) == 1
+                and bridge_arg_list[0] in tcpl_bridge_transport_dict
+            ):
                 return "Insufficient arguments for Bridge line!"
             tor_conf_info.bridge_line_list.append(torrc_line)
         elif torrc_bit_list[0] in ("HTTPSProxy", "Socks4Proxy", "Socks5Proxy"):
