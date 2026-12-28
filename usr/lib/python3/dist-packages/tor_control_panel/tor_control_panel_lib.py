@@ -11,6 +11,7 @@ used by other applications that need to interact with Tor.
 """
 
 import copy
+import ipaddress
 import os
 import re
 import shlex
@@ -638,23 +639,25 @@ def tcpl_parse_torrc(
                 tor_conf_info.proxy_type
             )
             host_str: str = torrc_bit_list[1]
-            host_bit_list: list[str] = host_str.split(":")
-            if len(host_bit_list) > 1:
-                try:
-                    tor_conf_info.proxy_port = int(host_bit_list[-1])
-                    host_str = ":".join(host_bit_list[:-1])
-                except Exception:
-                    ## The bit after the last colon wasn't a port number.
-                    ## Might be part of an IPv6 address, so ignore.
-                    pass
-            ## Without brackets, the last field can be part of an IPv6 address.
-            if not 1 <= tor_conf_info.proxy_port <= 65535 and (
-                ":" not in host_str or host_str.endswith("]")
-            ):
+            try:
+                ## Tor reads a bare IPv6 address as a host without a port.
+                host_str = f"[{ipaddress.IPv6Address(host_str)}]"
+            except ValueError:
+                host_name, colon, port_str = host_str.rpartition(":")
+                if colon != "" and not host_str.endswith("]"):
+                    if not re.fullmatch(r"[0-9]{1,5}", port_str):
+                        return f"Invalid proxy port '{port_str}'!"
+                    host_str = host_name
+                    tor_conf_info.proxy_port = int(port_str)
+            if not 1 <= tor_conf_info.proxy_port <= 65535:
                 return (
                     f"Proxy port '{tor_conf_info.proxy_port}' is out of range!"
                 )
-            if not tcpl_hostname_validate_re.match(host_str):
+            if (
+                host_str == ""
+                or not tcpl_hostname_validate_re.match(host_str)
+                or (":" in host_str and not host_str.endswith("]"))
+            ):
                 return f"Invalid hostname '{host_str}' detected for proxy!"
             tor_conf_info.proxy_host = host_str
         elif torrc_bit_list[0] == "HTTPSProxyAuthenticator":
