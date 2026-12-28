@@ -905,9 +905,7 @@ def tcpl_get_tor_bootstrap_info(tor_controller: Controller) -> dict[str, str]:
         current_bootstrap_str: str = tor_controller.get_info(
             "status/bootstrap-phase"
         )
-        current_bootstrap_list: list[str] = shlex.split(
-            current_bootstrap_str
-        )
+        current_bootstrap_list: list[str] = shlex.split(current_bootstrap_str)
         for _ in range(1):
             if current_bootstrap_list[0] != "NOTICE":
                 break
