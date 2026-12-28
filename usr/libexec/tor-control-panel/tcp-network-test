@@ -116,6 +116,6 @@ fi
 
 if ! curl.anondist-orig --globoff --silent --max-time 10 --fail \
   "${curl_extra_arg_list[@]}" -- "${network_test_url}"; then
-  printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?"
+  printf '%s\n' "ERROR: Could not contact '${network_test_url}', no Internet connection?" >&2
   exit 1
 fi
