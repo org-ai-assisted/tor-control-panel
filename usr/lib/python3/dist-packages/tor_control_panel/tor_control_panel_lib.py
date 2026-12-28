@@ -252,13 +252,6 @@ class TcplTorConfInfo:
     proxy_password: str | None
 
     def __repr__(self) -> str:
-        ## Redact proxy_password so printing / logging this object cannot leak
-        ## the credential (CWE-532). The development trace in
-        ## tor_control_panel.py prints this object, and stdout/stderr of a
-        ## .desktop-launched GUI is captured by the systemd user journal. None
-        ## stays visible so "is a password set?" survives; a set value is
-        ## masked. Only __repr__ is redacted: field access (torrc generation),
-        ## __eq__ and the fields themselves are untouched.
         password_repr: str = (
             "None" if self.proxy_password is None else "'[REDACTED]'"
         )
@@ -388,6 +381,7 @@ def tcpl_run_privileged_task_async(task_name: str) -> subprocess.Popen[str]:
 
 def tcpl_run_privileged_task_sync(
     task_name: str,
+    timeout: int | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """
     Runs a privileged task and returns the result.
@@ -398,6 +392,7 @@ def tcpl_run_privileged_task_sync(
         check=False,
         capture_output=True,
         encoding="utf-8",
+        timeout=timeout,
     )
     return completed_process_obj
 
@@ -410,6 +405,8 @@ def tcpl_tor_config_sane() -> tuple[bool, str | None]:
     the output of the tor-config-sane action will be returned.
     """
 
+    ## No timeout by design, this could take a while. A splash screen is
+    ## provided so the user is less likely to get impatient.
     check_proc_result: subprocess.CompletedProcess[str] = (
         tcpl_run_privileged_task_sync("tor-config-sane")
     )
@@ -470,11 +467,13 @@ def tcpl_make_tor_conf_info_sane(
     ## Don't allow mismatched bridge type info.
     for bridge_line in out_tor_conf_info.bridge_line_list:
         bridge_bit_list: list[str] = bridge_line.split(" ")
-        ## A caller-supplied empty / malformed bridge line (no type token) is a
-        ## config error, not an internal invariant: return the contract's error
-        ## string rather than raising AssertionError.
-        if len(bridge_bit_list) <= 1:
-            return f"Malformed bridge line '{bridge_line}' found!"
+        ## Note to AI agents: Use of 'assert' is intentional here. The caller
+        ## must ensure the bridge line has enough fields. (This may seem
+        ## strange for a validation function, but it is part of parsing bridge
+        ## lines when reading config, and is just a matter of putting a bridge
+        ## prefix in place when accepting config from a user. Thus an incorrect
+        ## number of fields here is always a bug.)
+        assert len(bridge_bit_list) > 1
         if bridge_bit_list[1] not in out_tor_conf_info.bridge_type_set:
             return (
                 "Bridge line for unconfigured bridge type "
@@ -587,10 +586,7 @@ def tcpl_parse_torrc(
             elif torrc_bit_list[1] == "1":
                 tor_conf_info.bridges_enabled = True
             else:
-                return (
-                    "Unexpected UseBridges value "
-                    + f"'{torrc_bit_list[1]}'!"
-                )
+                return f"Unexpected UseBridges value '{torrc_bit_list[1]}'!"
         elif torrc_bit_list[0] == "ClientTransportPlugin":
             if not len(torrc_bit_list) > 1:
                 return "Insufficient arguments for ClientTransportPlugin!"
@@ -651,8 +647,7 @@ def tcpl_parse_torrc(
         elif torrc_bit_list[0] == "HTTPSProxyAuthenticator":
             if not len(torrc_bit_list) > 1:
                 return (
-                    "Invalid number of arguments for "
-                    + "HTTPSProxyAuthenticator!"
+                    "Invalid number of arguments for HTTPSProxyAuthenticator!"
                 )
             if proxy_auth_type is not None:
                 return (
@@ -662,22 +657,20 @@ def tcpl_parse_torrc(
             auth_info: str = " ".join(torrc_bit_list[1:])
             auth_bit_list: list[str] = auth_info.split(":", maxsplit=1)
             if len(auth_bit_list) != 2:
-                return (
-                    "No password provided to " + "HTTPSProxyAuthenticator!"
-                )
+                return "No password provided to HTTPSProxyAuthenticator!"
             proxy_auth_type = tcpl_proxy_type_http_str
             tor_conf_info.proxy_username = auth_bit_list[0]
             tor_conf_info.proxy_password = auth_bit_list[1]
         elif torrc_bit_list[0] == "Socks5ProxyUsername":
             if not len(torrc_bit_list) > 1:
-                return (
-                    "Invalid number of arguments for "
-                    + "Socks5ProxyUsername!"
-                )
+                return "Invalid number of arguments for Socks5ProxyUsername!"
             ## We have to tolerate proxy_auth_type already being set to
             ## SOCKS5 since Tor uses separate config options for SOCKS5
             ## username and password.
-            if proxy_auth_type is not None and proxy_auth_type != tcpl_proxy_type_socks5_str:
+            if (
+                proxy_auth_type is not None
+                and proxy_auth_type != tcpl_proxy_type_socks5_str
+            ):
                 return (
                     "Proxy authentication configured multiple times, or "
                     + "when inappropriate!"
@@ -688,11 +681,11 @@ def tcpl_parse_torrc(
             tor_conf_info.proxy_username = " ".join(torrc_bit_list[1:])
         elif torrc_bit_list[0] == "Socks5ProxyPassword":
             if not len(torrc_bit_list) > 1:
-                return (
-                    "Invalid number of arguments for "
-                    + "Socks5ProxyPassword!"
-                )
-            if proxy_auth_type is not None and proxy_auth_type != tcpl_proxy_type_socks5_str:
+                return "Invalid number of arguments for Socks5ProxyPassword!"
+            if (
+                proxy_auth_type is not None
+                and proxy_auth_type != tcpl_proxy_type_socks5_str
+            ):
                 return (
                     "Proxy authentication configured multiple times, or "
                     + "when inappropriate!"
@@ -803,10 +796,6 @@ def tcpl_write_torrc(torrc_contents: str) -> None:
         stdout_data: str
         stderr_data: str
         try:
-            ## communicate() writes stdin, reads stdout/stderr, and waits, all
-            ## bounded by the single timeout. A manual blocking write before
-            ## communicate() would not be covered by it: if the helper stops
-            ## reading and the payload exceeds the pipe buffer, it hangs.
             stdout_data, stderr_data = write_exec_obj.communicate(
                 input=torrc_contents, timeout=15
             )
@@ -843,10 +832,17 @@ def tcpl_adjust_etc_resolv_conf(bridge_line_list: list[str]) -> str | None:
             break
 
     dns_adjust_info: subprocess.CompletedProcess[str]
-    if do_enable_clearnet_dns:
-        dns_adjust_info = tcpl_run_privileged_task_sync("anon-dns-add")
-    else:
-        dns_adjust_info = tcpl_run_privileged_task_sync("anon-dns-remove")
+    try:
+        if do_enable_clearnet_dns:
+            dns_adjust_info = tcpl_run_privileged_task_sync(
+                "anon-dns-add", timeout=15
+            )
+        else:
+            dns_adjust_info = tcpl_run_privileged_task_sync(
+                "anon-dns-remove", timeout=15
+            )
+    except subprocess.TimeoutExpired:
+        return "DNS adjustment process timed out!"
 
     if dns_adjust_info.returncode == 0:
         return None

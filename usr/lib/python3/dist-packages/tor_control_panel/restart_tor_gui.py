@@ -34,6 +34,7 @@ from .tor_control_panel_privlib import (
     tcp_create_thread_for_object,
     tcp_show_tor_restart_error,
     tcp_window_title,
+    tcp_show_message_box,
 )
 
 
@@ -124,10 +125,11 @@ class RestartTorDialog(QDialog):
         """
 
         if not is_running:
-            QMessageBox.warning(
-                self,
+            tcp_show_message_box(
+                QMessageBox.Icon.Warning,
                 tcp_window_title,
                 "ERROR: Tor crashed during restart!",
+                self,
             )
             self.safe_terminate()
 

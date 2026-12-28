@@ -266,23 +266,17 @@ class TcpProxyConfigWidget(QWidget):
             self.disable_line_edit(self.proxy_user_line_edit)
             self.disable_line_edit(self.proxy_pass_line_edit)
         elif self.proxy_type == tcpl_proxy_type_http_str:
-            self.enable_line_edit(
-                self.proxy_host_line_edit, "Address/domain"
-            )
+            self.enable_line_edit(self.proxy_host_line_edit, "Address/domain")
             self.enable_line_edit(self.proxy_port_line_edit, "1-65535")
             self.enable_line_edit(self.proxy_user_line_edit, "Optional")
             self.enable_line_edit(self.proxy_pass_line_edit, "Optional")
         elif self.proxy_type == tcpl_proxy_type_socks4_str:
-            self.enable_line_edit(
-                self.proxy_host_line_edit, "Address/domain"
-            )
+            self.enable_line_edit(self.proxy_host_line_edit, "Address/domain")
             self.enable_line_edit(self.proxy_port_line_edit, "1-65535")
             self.disable_line_edit(self.proxy_user_line_edit)
             self.disable_line_edit(self.proxy_pass_line_edit)
         elif self.proxy_type == tcpl_proxy_type_socks5_str:
-            self.enable_line_edit(
-                self.proxy_host_line_edit, "Address/domain"
-            )
+            self.enable_line_edit(self.proxy_host_line_edit, "Address/domain")
             self.enable_line_edit(self.proxy_port_line_edit, "1-65535")
             placeholder_text = "Optional"
             if (
@@ -290,23 +284,17 @@ class TcpProxyConfigWidget(QWidget):
                 or self.proxy_pass_line_edit.text() != ""
             ):
                 placeholder_text = "Required"
-            self.enable_line_edit(
-                self.proxy_user_line_edit, placeholder_text
-            )
-            self.enable_line_edit(
-                self.proxy_pass_line_edit, placeholder_text
-            )
+            self.enable_line_edit(self.proxy_user_line_edit, placeholder_text)
+            self.enable_line_edit(self.proxy_pass_line_edit, placeholder_text)
         else:
-            proxy_type_box: QMessageBox = QMessageBox(
+            tcp_show_message_box(
                 QMessageBox.Icon.Warning,
                 tcp_window_title,
                 f"""\
-<p>ERROR: Proxy type '{html.escape(self.proxy_type)}' could not be handled! \
+<p>ERROR: Proxy type '{html.escape(self.proxy_type)}' could not be handled!
 Please report this bug!</p>""",
-                parent=self,
+                self,
             )
-            proxy_type_box.setTextFormat(Qt.TextFormat.RichText)
-            proxy_type_box.exec()
             sys.exit(1)
 
 
@@ -578,16 +566,14 @@ def tcp_parse_torrc(parent: QWidget) -> TcplTorConfInfo:
     if isinstance(tmp_tor_conf_info, TcplTorConfInfo):
         return tmp_tor_conf_info
 
-    parse_error_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         f"""\
 <p>WARNING: Tor configuration could not be loaded! Details:</p>
 <blockquote><pre>{html.escape(tmp_tor_conf_info)}</pre></blockquote>""",
-        parent=parent,
+        parent,
     )
-    parse_error_box.setTextFormat(Qt.TextFormat.RichText)
-    parse_error_box.exec()
     return copy.deepcopy(tcpl_blank_tor_conf_info)
 
 
@@ -596,16 +582,14 @@ def tcp_show_tor_restart_error(parent: QWidget, error_str: str) -> None:
     Shows an error when Tor fails to restart.
     """
 
-    restart_error_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         f"""\
 <p>ERROR: Could not restart Tor! Details:</p>
 <blockquote><pre>{sanitize_string(error_str)}</pre></blockquote>""",
-        parent=parent,
+        parent,
     )
-    restart_error_box.setTextFormat(Qt.TextFormat.RichText)
-    restart_error_box.exec()
 
 
 def tcp_stop_tor(parent: QWidget) -> bool:
@@ -613,22 +597,31 @@ def tcp_stop_tor(parent: QWidget) -> bool:
     Attempts to stop Tor. Pops up a warning and returns False if this fails.
     """
 
-    tor_stop_info: subprocess.CompletedProcess[str] = (
-        tcpl_run_privileged_task_sync("tcp-tor-control-stop")
-    )
+    try:
+        tor_stop_info: subprocess.CompletedProcess[str] = (
+            tcpl_run_privileged_task_sync("tcp-tor-control-stop", timeout=15)
+        )
+    except subprocess.TimeoutExpired:
+        tcp_show_message_box(
+            QMessageBox.Icon.Warning,
+            tcp_window_title,
+            "<p>ERROR: Tor restart timed out!</p>",
+            parent,
+        )
+        return False
+
     if tor_stop_info.returncode != 0:
         tor_stop_log: str = tor_stop_info.stdout + tor_stop_info.stderr
-        stop_error_box: QMessageBox = QMessageBox(
+        tcp_show_message_box(
             QMessageBox.Icon.Warning,
             tcp_window_title,
             f"""\
 <p>ERROR: Could not stop Tor! Details:</p>
 <blockquote><pre>{sanitize_string(tor_stop_log)}</pre></blockquote>""",
-            parent=parent,
+            parent,
         )
-        stop_error_box.setTextFormat(Qt.TextFormat.RichText)
-        stop_error_box.exec()
         return False
+
     return True
 
 
@@ -638,11 +631,23 @@ def tcp_get_tor_journal_logs(parent: QWidget) -> str:
     if the logs cannot be read.
     """
 
-    tor_journal_info: subprocess.CompletedProcess[str] = (
-        tcpl_run_privileged_task_sync("tor-control-panel-read-tor-default-log")
-    )
+    try:
+        tor_journal_info: subprocess.CompletedProcess[str] = (
+            tcpl_run_privileged_task_sync(
+                "tor-control-panel-read-tor-default-log", timeout=15
+            )
+        )
+    except subprocess.TimeoutExpired:
+        tcp_show_message_box(
+            QMessageBox.Icon.Warning,
+            tcp_window_title,
+            "<p>ERROR: Timed out trying to get Tor-related journal logs!",
+            parent,
+        )
+        return ""
+
     if tor_journal_info.returncode != 0:
-        journal_error_box: QMessageBox = QMessageBox(
+        tcp_show_message_box(
             QMessageBox.Icon.Warning,
             tcp_window_title,
             f"""\
@@ -650,11 +655,10 @@ def tcp_get_tor_journal_logs(parent: QWidget) -> str:
 <blockquote><pre>{sanitize_string(
     tor_journal_info.stdout + tor_journal_info.stderr
 )}</pre></blockquote>""",
-            parent=parent,
+            parent,
         )
-        journal_error_box.setTextFormat(Qt.TextFormat.RichText)
-        journal_error_box.exec()
         return ""
+
     return tor_journal_info.stdout
 
 
@@ -676,11 +680,16 @@ def tcp_show_proxy_validate_error(
         error_text = """\
 <p>ERROR: The proxy port specified in the 'Port' field is not an \
 integer!</p>"""
-    elif proxy_validate_error == TcplProxyValidateError.PROXY_PORT_OUT_OF_RANGE:
+    elif (
+        proxy_validate_error == TcplProxyValidateError.PROXY_PORT_OUT_OF_RANGE
+    ):
         error_text = """\
 <p>ERROR: The proxy port specified in the 'Port' field is out of range! It \
 must be between 1 and 65535 inclusive.</p>"""
-    elif proxy_validate_error == TcplProxyValidateError.PROXY_DOES_NOT_SUPPORT_AUTH:
+    elif (
+        proxy_validate_error
+        == TcplProxyValidateError.PROXY_DOES_NOT_SUPPORT_AUTH
+    ):
         error_text = """\
 <p>ERROR: The specified proxy type does not support authentication! Please \
 clear the 'User' and 'Pass' fields and try again.</p>"""
@@ -716,14 +725,12 @@ and 255 characters long."""
     if error_text is None:
         return
 
-    proxy_validate_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         error_text,
-        parent=parent,
+        parent,
     )
-    proxy_validate_box.setTextFormat(Qt.TextFormat.RichText)
-    proxy_validate_box.exec()
 
 
 def tcp_show_bridge_validate_error(parent: QWidget, bridge_error: str) -> None:
@@ -731,16 +738,14 @@ def tcp_show_bridge_validate_error(parent: QWidget, bridge_error: str) -> None:
     Displays an error message for a bridge configuration issue.
     """
 
-    bridge_error_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         f"""\
 <p>ERROR: Custom bridge configuration is invalid! Details:</p>
 <blockquote><pre>{html.escape(bridge_error)}</pre></blockquote>""",
-        parent=parent,
+        parent,
     )
-    bridge_error_box.setTextFormat(Qt.TextFormat.RichText)
-    bridge_error_box.exec()
 
 
 def tcp_show_torrc_write_error(parent: QWidget, e: Exception) -> None:
@@ -748,16 +753,14 @@ def tcp_show_torrc_write_error(parent: QWidget, e: Exception) -> None:
     Displays an error message when the torrc file cannot be written.
     """
 
-    torrc_write_error_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         f"""\
 <p>ERROR: The Tor configuration file could not be written! Details:</p>
 <blockquote><pre>{html.escape(str(e))}</pre></blockquote>""",
-        parent=parent,
+        parent,
     )
-    torrc_write_error_box.setTextFormat(Qt.TextFormat.RichText)
-    torrc_write_error_box.exec()
 
 
 def tcp_show_dns_adjust_error(
@@ -768,16 +771,14 @@ def tcp_show_dns_adjust_error(
     adjusted.
     """
 
-    dns_adjust_box: QMessageBox = QMessageBox(
+    tcp_show_message_box(
         QMessageBox.Icon.Warning,
         tcp_window_title,
         f"""\
 <p>ERROR: Gateway DNS configuration could not be adjusted! Details:</p>
 <blockquote><pre>{html.escape(dns_adjust_result)}</pre></blockquote>""",
-        parent=parent,
+        parent,
     )
-    dns_adjust_box.setTextFormat(Qt.TextFormat.RichText)
-    dns_adjust_box.exec()
 
 
 def tcp_create_proxy_type_combo_box() -> QComboBox:
@@ -844,17 +845,15 @@ def tcp_open_link_maybe(link: str, parent: QWidget | None = None) -> None:
     """
 
     if whonix_gw_flag_file.is_file():
-        open_link_box: QMessageBox = QMessageBox(
+        tcp_show_message_box(
             QMessageBox.Icon.Information,
             tcp_window_title,
             f"""\
 <p>INFO: Whonix-Gateway cannot open links. Copy or type the following URL \
 into a web browser on the host or in a Whonix-Workstation machine:</p>
 <b>{html.escape(link)}</b>""",
-            parent=parent,
+            parent,
         )
-        open_link_box.setTextFormat(Qt.TextFormat.RichText)
-        open_link_box.exec()
     else:
         QDesktopServices.openUrl(QUrl(link))
 
@@ -882,14 +881,29 @@ def tcp_load_default_bridges_or_die(parent: QWidget) -> dict[Any, Any]:
     try:
         out_json: dict[Any, Any] = tcpl_load_bridges_default_dict()
     except Exception:
-        QMessageBox.critical(
-            parent,
+        tcp_show_message_box(
+            QMessageBox.Icon.Critical,
             tcp_window_title,
-            "ERROR: Could not load default bridges from "
-            + f"'{str(tcpl_bridges_default_path)}'!",
+            f"""\
+<p>ERROR: Could not load default bridges from
+'{html.escape(str(tcpl_bridges_default_path))}'!</p>""",
+            parent,
         )
         sys.exit(1)
     return out_json
+
+
+def tcp_show_message_box(
+    icon: QMessageBox.Icon, title: str, msg: str, parent: QWidget | None
+) -> None:
+    """
+    Displays a QMessageBox. Needed because the static API does not allow
+    setting the text format.
+    """
+
+    disp_box: QMessageBox = QMessageBox(icon, title, msg, parent=parent)
+    disp_box.setTextFormat(Qt.TextFormat.RichText)
+    disp_box.exec()
 
 
 class TcpTorMonitor(QObject):
@@ -1075,9 +1089,16 @@ class TcpTorRestarter(QObject):
         Restart Tor and emits a signal when the attempt finishes.
         """
 
-        tor_restart_info: subprocess.CompletedProcess[str] = (
-            tcpl_run_privileged_task_sync("tcp-tor-control-restart")
-        )
+        try:
+            tor_restart_info: subprocess.CompletedProcess[str] = (
+                tcpl_run_privileged_task_sync(
+                    "tcp-tor-control-restart", timeout=15
+                )
+            )
+        except subprocess.TimeoutExpired:
+            self.torStartFailed.emit("Tor restart timed out!")
+            return
+
         if tor_restart_info.returncode == 0:
             self.torStarted.emit()
         else:

@@ -15,6 +15,7 @@ import html
 import functools
 import subprocess
 import select
+import copy
 from pathlib import Path
 from enum import Enum
 from typing import IO, Any, Callable
@@ -29,6 +30,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QIcon,
     QTextCursor,
+    QCloseEvent,
 )
 from PyQt6.QtWidgets import (
     QDialog,
@@ -67,6 +69,7 @@ from .tor_control_panel_lib import (
     tcpl_tor_log_path,
     tcpl_get_default_bridges_for_type,
     tcpl_bridge_lines_add_prefix,
+    tcpl_bridge_lines_remove_prefix,
     tcpl_validate_bridge_lines,
     tcpl_clean_up_bridge_lines_str,
     tcpl_adjust_etc_resolv_conf,
@@ -101,10 +104,12 @@ from .tor_control_panel_privlib import (
     tcp_show_bridge_validate_error,
     tcp_show_dns_adjust_error,
     tcp_monospace_font,
+    tcp_show_message_box,
 )
 
 
 tor_conf_info: TcplTorConfInfo | None = None
+backup_tor_conf_info: TcplTorConfInfo | None = None
 bridges_default_dict: dict[Any, Any] | None = None
 
 
@@ -117,7 +122,7 @@ class InternetConnectionChecker(QObject):
     connectionPresent = pyqtSignal()
     connectionAbsent = pyqtSignal(str)
 
-    # pylint: disable=too-many-branches
+    # pylint: disable=too-many-branches, too-many-statements
     def run(self) -> None:
         """
         Core function, launched by thread.
@@ -140,9 +145,16 @@ class InternetConnectionChecker(QObject):
             pass
 
         if not clearnet_dns_already_enabled:
-            dns_adjust_info: subprocess.CompletedProcess[str] = (
-                tcpl_run_privileged_task_sync("anon-dns-add")
-            )
+            try:
+                dns_adjust_info: subprocess.CompletedProcess[str] = (
+                    tcpl_run_privileged_task_sync("anon-dns-add", timeout=15)
+                )
+            except subprocess.TimeoutExpired:
+                self.connectionAbsent.emit(
+                    "Timed out trying to run anon-dns-add!"
+                )
+                return
+
             if dns_adjust_info.returncode != 0:
                 self.connectionAbsent.emit(
                     dns_adjust_info.stdout + dns_adjust_info.stderr
@@ -150,8 +162,6 @@ class InternetConnectionChecker(QObject):
                 )
                 return
 
-        dns_restore_failed: bool = False
-        dns_restore_error: str = ""
         try:
             network_test_exec_obj: subprocess.Popen[str] = (
                 tcpl_run_privileged_task_async("tcp-network-test")
@@ -202,27 +212,16 @@ class InternetConnectionChecker(QObject):
             ):
                 internet_connection_found = True
         finally:
-            ## Always restore the DNS state, even if the test above raised;
-            ## otherwise temporary clearnet DNS is left enabled on the Gateway.
             if not clearnet_dns_already_enabled:
-                dns_remove_info: subprocess.CompletedProcess[str] = (
-                    tcpl_run_privileged_task_sync("anon-dns-remove")
-                )
-                if dns_remove_info.returncode != 0:
-                    ## Key off the return code, not the message: a nonzero exit
-                    ## with empty output (signal kill, silent failure) must not
-                    ## read as success.
-                    dns_restore_failed = True
-                    dns_restore_error = (
-                        dns_remove_info.stdout + dns_remove_info.stderr
-                        or "anon-dns-remove failed with no output"
+                try:
+                    tcpl_run_privileged_task_sync(
+                        "anon-dns-remove", timeout=15
                     )
+                except subprocess.TimeoutExpired:
+                    ## Best-effort, by design.
+                    pass
 
-        if dns_restore_failed:
-            ## Clearnet DNS could not be restored; report as a failure so the
-            ## user is not left with clearnet DNS silently enabled.
-            self.connectionAbsent.emit(dns_restore_error)
-        elif internet_connection_found:
+        if internet_connection_found:
             self.connectionPresent.emit()
         else:
             self.connectionAbsent.emit(network_check_error)
@@ -1397,8 +1396,8 @@ info from the Tor Project:</p>
 <li>Open a web browser, and visit <a href="https://bridges.torproject.org"
   >https://bridges.torproject.org</a>.</li>
 <li>Click the "Get Bridges" button underneath "Step 2".</li>
-<li>Under "Do you need a pluggable transport?", select \
-"{html.escape(bridge_type)}".</li>
+<li>Under "Do you need a pluggable transport?", select
+  "{html.escape(bridge_type)}".</li>
 <li>Click "Get Bridges".</li>
 <li>Copy the bridge configuration info you are given, and paste it into the
   text box below.</li>
@@ -1774,7 +1773,8 @@ class ConnectingToTorPage(BasicModePage):
         if not is_running:
             ## Tor died!
             if self.connect_state in (
-                TorConnectState.PREPARING, TorConnectState.STUCK_PREPARING
+                TorConnectState.PREPARING,
+                TorConnectState.STUCK_PREPARING,
             ):
                 self.connect_state = TorConnectState.DIED_PREPARING
             elif self.connect_state in (
@@ -1816,7 +1816,7 @@ class ConnectingToTorPage(BasicModePage):
                 TorConnectState.STUCK_PREPARING,
             ):
                 self.cur_step_timeout_sec = self.step_timeout_sec
-            self.connect_state = TorConnectState.CONNECTING
+                self.connect_state = TorConnectState.CONNECTING
         elif tag_str in (
             "conn_done",
             "handshake",
@@ -1833,7 +1833,7 @@ class ConnectingToTorPage(BasicModePage):
                 TorConnectState.STUCK_CONNECTING_BRIDGEWARN,
             ):
                 self.cur_step_timeout_sec = self.step_timeout_sec
-            self.connect_state = TorConnectState.SETTING_UP
+                self.connect_state = TorConnectState.SETTING_UP
         elif tag_str == "done":
             self.connect_state = TorConnectState.CONNECTED
 
@@ -2022,9 +2022,7 @@ to see what happens.</p>"""
 accessing Tor. Go to the "Configure Bridges" page to work around this, or
 continue waiting to see what happens.</p>"""
             )
-        elif (
-            self.connect_state == TorConnectState.STUCK_CONNECTING_BRIDGEWARN
-        ):
+        elif self.connect_state == TorConnectState.STUCK_CONNECTING_BRIDGEWARN:
             self.progress_step_bar.set_step_state(
                 0, TcpProgressStepState.COMPLETED
             )
@@ -2203,6 +2201,7 @@ class BasicModeDialog(QDialog):
 
     def __init__(self, parent: QWidget | None = None):
         global tor_conf_info
+        global backup_tor_conf_info
         global bridges_default_dict
 
         # pylint: disable=duplicate-code
@@ -2213,6 +2212,7 @@ class BasicModeDialog(QDialog):
         self.resize(700, 565)
 
         tor_conf_info = tcp_parse_torrc(self)
+        backup_tor_conf_info = copy.deepcopy(tor_conf_info)
         bridges_default_dict = tcp_load_default_bridges_or_die(self)
 
         ## This is used by the disable_tor() method.
@@ -2231,9 +2231,10 @@ class BasicModeDialog(QDialog):
 
         self.setLayout(self.core_layout)
 
-    def cleanup_old_page(self) -> None:
+    def cleanup_app(self) -> None:
         """
-        Removes the old page and instructs it to clean itself up.
+        Removes the old page and instructs it to clean itself up. Also called
+        when switching between basic and expert modes.
         """
 
         if self.core_layout.count() > 0:
@@ -2250,8 +2251,27 @@ class BasicModeDialog(QDialog):
         Cleans up the existing page and exits.
         """
 
-        self.cleanup_old_page()
+        self.cleanup_app()
         self.accept()
+
+    def reject(self) -> None:
+        """
+        Overrides QDialog.reject()
+        """
+
+        self.cleanup_app()
+        super().reject()
+
+    # pylint: disable=invalid-name
+    def closeEvent(self, event: QCloseEvent | None) -> None:
+        """
+        Overrides QWidget.closeEvent()
+        """
+
+        if event is not None:
+            self.cleanup_app()
+            self.finished.emit(0)
+            event.accept()
 
     def switch_page(self, page: BasicModePage) -> None:
         """
@@ -2259,7 +2279,7 @@ class BasicModeDialog(QDialog):
         """
 
         page.exitClicked.connect(self.cleanup_and_close)
-        self.cleanup_old_page()
+        self.cleanup_app()
         self.core_layout.addWidget(page)
         self.setWindowTitle(f"{page.page_title} - {tcp_window_title}")
 
@@ -2302,7 +2322,7 @@ class BasicModeDialog(QDialog):
         if is_connected_to_tor:
             connect_check_page = ConnectCheckTorConnectedPage()
             connect_check_page.configureAnywayClicked.connect(
-                self.show_select_scenario_page
+                functools.partial(self.show_select_scenario_page, False)
             )
         else:
             connect_check_page = ConnectCheckPage()
@@ -2313,7 +2333,7 @@ class BasicModeDialog(QDialog):
                 self.show_no_internet_page
             )
             connect_check_page.skipClicked.connect(
-                self.show_select_scenario_page
+                functools.partial(self.show_select_scenario_page, False)
             )
         connect_check_page.backClicked.connect(self.show_welcome_page)
         self.switch_page(connect_check_page)
@@ -2327,7 +2347,7 @@ class BasicModeDialog(QDialog):
             InternetConnectionFoundPage()
         )
         connection_found_page.continueClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, False)
         )
         connection_found_page.backClicked.connect(self.show_welcome_page)
         self.switch_page(connection_found_page)
@@ -2339,16 +2359,14 @@ class BasicModeDialog(QDialog):
 
         ## TODO: Maybe just integrate this into the connection absence UI?
         if network_check_error != "":
-            network_check_box: QMessageBox = QMessageBox(
+            tcp_show_message_box(
                 QMessageBox.Icon.Warning,
                 tcp_window_title,
                 f"""\
 <p>WARNING: Internet connection check failed. Details:</p>
 <blockquote><pre>{sanitize_string(network_check_error)}</pre></blockquote>""",
-                parent=self,
+                self,
             )
-            network_check_box.setTextFormat(Qt.TextFormat.RichText)
-            network_check_box.exec()
 
         no_connection_page: NoInternetConnectionPage = (
             NoInternetConnectionPage()
@@ -2378,10 +2396,16 @@ class BasicModeDialog(QDialog):
         )
         self.switch_page(configure_proxy_page)
 
-    def show_select_scenario_page(self) -> None:
+    def show_select_scenario_page(self, restore_tor_conf_info: bool) -> None:
         """
-        Creates and displays the scenario selection page.
+        Creates and displays the scenario selection page. Copies
+        backup_tor_conf_info to tor_conf_info if the restore argument is True.
         """
+
+        global tor_conf_info
+
+        if restore_tor_conf_info:
+            tor_conf_info = copy.deepcopy(backup_tor_conf_info)
 
         select_scenario_page: SelectScenarioPage = SelectScenarioPage()
         select_scenario_page.backClicked.connect(self.show_connect_check_page)
@@ -2409,15 +2433,9 @@ class BasicModeDialog(QDialog):
         tor_conf_info.bridge_type_set = set()
         tor_conf_info.bridge_line_list = []
 
-        ## TODO: This is best-effort both in all places this is done in basic
-        ## mode, and in expert mode. Maybe this should be blocking instead?
-        dns_adjust_result: str | None = tcpl_adjust_etc_resolv_conf([])
-        if isinstance(dns_adjust_result, str):
-            tcp_show_dns_adjust_error(self, dns_adjust_result)
-
         ready_to_connect_page: ReadyToConnectPage = ReadyToConnectPage()
         ready_to_connect_page.backClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, True)
         )
         ready_to_connect_page.connectClicked.connect(
             functools.partial(
@@ -2434,7 +2452,7 @@ class BasicModeDialog(QDialog):
 
         configure_bridges_page: ConfigureBridgesPage = ConfigureBridgesPage()
         configure_bridges_page.backClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, True)
         )
         configure_bridges_page.builtinBridgeClicked.connect(
             self.show_builtin_bridge_ready_to_connect_page
@@ -2449,11 +2467,14 @@ class BasicModeDialog(QDialog):
         Disables Tor and restarts it.
         """
 
+        global backup_tor_conf_info
+
         assert tor_conf_info is not None
         tor_conf_info.network_enabled = False
         try:
             torrc_contents: str = tcpl_gen_torrc_contents(tor_conf_info)
             tcpl_write_torrc(torrc_contents)
+            backup_tor_conf_info = copy.deepcopy(tor_conf_info)
         except Exception as e:
             tcp_show_torrc_write_error(self, e)
             return
@@ -2467,7 +2488,9 @@ class BasicModeDialog(QDialog):
         """
 
         tor_disabled_page: TorDisabledPage = TorDisabledPage()
-        tor_disabled_page.backClicked.connect(self.show_select_scenario_page)
+        tor_disabled_page.backClicked.connect(
+            functools.partial(self.show_select_scenario_page, False)
+        )
         self.switch_page(tor_disabled_page)
 
     def show_select_scenario_configure_proxy_page(self) -> None:
@@ -2478,10 +2501,10 @@ class BasicModeDialog(QDialog):
 
         configure_proxy_page: ConfigureProxyPage = ConfigureProxyPage()
         configure_proxy_page.backClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, False)
         )
         configure_proxy_page.continueClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, False)
         )
         self.switch_page(configure_proxy_page)
 
@@ -2492,7 +2515,10 @@ class BasicModeDialog(QDialog):
         Begins connecting to Tor, and displays the "Connecting to Tor" page.
         """
 
+        global backup_tor_conf_info
+
         assert tor_conf_info is not None
+        assert tor_conf_info.bridge_line_list is not None
 
         try:
             tcpl_write_torrc(torrc_contents)
@@ -2500,13 +2526,24 @@ class BasicModeDialog(QDialog):
             tcp_show_torrc_write_error(self, e)
             return
 
+        backup_tor_conf_info = copy.deepcopy(tor_conf_info)
+
+        ## TODO: This is best-effort both in all places this is done in basic
+        ## mode, and in expert mode. Maybe this should be blocking instead
+        ## (and maybe also move above the torrc write step)?
+        dns_adjust_result: str | None = tcpl_adjust_etc_resolv_conf(
+            tcpl_bridge_lines_remove_prefix(tor_conf_info.bridge_line_list)
+        )
+        if isinstance(dns_adjust_result, str):
+            tcp_show_dns_adjust_error(self, dns_adjust_result)
+
         connecting_to_tor_page: ConnectingToTorPage = ConnectingToTorPage()
         connecting_to_tor_page.backClicked.connect(return_page)
         connecting_to_tor_page.configureBridgesClicked.connect(
             self.show_configure_bridges_page
         )
         connecting_to_tor_page.selectScenarioClicked.connect(
-            self.show_select_scenario_page
+            functools.partial(self.show_select_scenario_page, False)
         )
         self.switch_page(connecting_to_tor_page)
 
@@ -2531,12 +2568,6 @@ class BasicModeDialog(QDialog):
         tor_conf_info.bridge_line_list = tcpl_bridge_lines_add_prefix(
             bridge_line_list
         )
-
-        dns_adjust_result: str | None = tcpl_adjust_etc_resolv_conf(
-            bridge_line_list
-        )
-        if isinstance(dns_adjust_result, str):
-            tcp_show_dns_adjust_error(self, dns_adjust_result)
 
         ready_to_connect_page: ReadyToConnectPage = ReadyToConnectPage()
         ready_to_connect_page.backClicked.connect(
@@ -2597,12 +2628,6 @@ class BasicModeDialog(QDialog):
         tor_conf_info.bridge_line_list = tcpl_bridge_lines_add_prefix(
             bridge_line_list
         )
-
-        dns_adjust_result: str | None = tcpl_adjust_etc_resolv_conf(
-            bridge_line_list
-        )
-        if isinstance(dns_adjust_result, str):
-            tcp_show_dns_adjust_error(self, dns_adjust_result)
 
         ready_to_connect_page: ReadyToConnectPage = ReadyToConnectPage()
         ready_to_connect_page.backClicked.connect(
