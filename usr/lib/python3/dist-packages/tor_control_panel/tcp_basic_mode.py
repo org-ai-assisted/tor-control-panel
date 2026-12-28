@@ -285,6 +285,10 @@ class TorLogStream(QObject):
                     ## At end of file, epoll reports the pipe as ready forever.
                     self.tor_log_process.kill()
                     self.tor_log_process.wait()
+                    if pending != b"":
+                        self.logLineRead.emit(
+                            pending.decode("utf-8", errors="replace").strip()
+                        )
                     return
                 *line_list, pending = (pending + chunk).split(b"\n")
                 for line in line_list:
