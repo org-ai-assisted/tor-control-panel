@@ -19,3 +19,7 @@ python3-stem, PyQt6 for the offscreen GUI):
 - usr/bin/restart-tor-gui launches the restart_tor_gui module.
   anon-connection-wizard no longer exists; the Qt6 panel covers the
   connection-wizard flow via its basic/expert modes.
+- HTTP and SOCKS5 proxy credentials reach the proxy in the clear. This is
+  inherent to these protocols: WONTFIX, no code comment, UI warning or
+  documentation.
+  https://github.com/Kicksecure/tor-control-panel/issues/17
