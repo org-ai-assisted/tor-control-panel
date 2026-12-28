@@ -720,14 +720,14 @@ is clicked or when a new log or file is selected.</i>"""
             self.tor_restarter_thread.quit()
             self.tor_restarter_thread.wait()
 
-    def reject(self) -> None:
+    def done(self, a0: int) -> None:
         """
-        Overrides QDialog.reject(). Qt also calls this when the window is
-        closed.
+        Overrides QDialog.done(). Qt calls this for the Exit button, Escape
+        and closing the window.
         """
 
         self.cleanup_app()
-        super().reject()
+        super().done(a0)
 
     def handle_tab_switch(self, index: int) -> None:
         """
